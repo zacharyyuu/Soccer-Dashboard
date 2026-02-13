@@ -1,51 +1,174 @@
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { Home, Users, Calendar, BarChart3, Map, MessageCircle } from 'lucide-react';
+import { useAuth, UserRole } from '@/contexts/AuthContext';
+import {
+  Home,
+  Users,
+  BarChart3,
+  User,
+  Tag,
+  Map,
+  MessageCircle,
+  Dumbbell,
+  LogOut,
+  Shield,
+  Mail,
+  Flame,
+  Calendar,
+  Video,
+  Film,
+} from 'lucide-react';
 
-const navigation = [
-  { name: 'Dashboard', href: '/', icon: Home },
-  { name: 'Players', href: '/players', icon: Users },
-  { name: 'Matches', href: '/matches', icon: Calendar },
-  { name: 'Stats', href: '/stats', icon: BarChart3 },
-  { name: 'Heat Map', href: '/heatmap', icon: Map },
-  { name: 'Coach AI', href: '/coach', icon: MessageCircle },
+interface NavItem {
+  name: string;
+  href: string;
+  icon: React.ComponentType<{ className?: string }>;
+  roles: UserRole[];
+}
+
+const navigation: NavItem[] = [
+  { name: 'Dashboard', href: '/', icon: Home, roles: ['admin', 'coach', 'player'] },
+  { name: 'Matches', href: '/matches', icon: Calendar, roles: ['admin', 'coach'] },
+  { name: 'Team Stats', href: '/team-stats', icon: BarChart3, roles: ['admin', 'coach', 'player'] },
+  { name: 'Events', href: '/events', icon: Tag, roles: ['admin', 'coach', 'player'] },
+  { name: 'Personal Stats', href: '/personal-stats', icon: User, roles: ['admin', 'player'] },
+  { name: 'Visuals', href: '/visuals', icon: Map, roles: ['admin', 'coach', 'player'] },
+  { name: 'Videos', href: '/videos', icon: Video, roles: ['admin', 'coach'] },
+  { name: 'Highlights', href: '/highlights', icon: Film, roles: ['admin', 'coach', 'player'] },
+  { name: 'Messages', href: '/messages', icon: Mail, roles: ['admin', 'coach', 'player'] },
+  { name: 'Recovery & Fitness', href: '/fitness', icon: Dumbbell, roles: ['player'] },
+  { name: 'Coach AI', href: '/coach', icon: MessageCircle, roles: ['admin', 'player'] },
+  { name: 'Players', href: '/players', icon: Users, roles: ['admin', 'coach'] },
+  { name: 'Admin', href: '/admin', icon: Shield, roles: ['admin'] },
 ];
+
+// Custom Fireball Icon Component
+function BlazeIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <linearGradient id="fireGradient" x1="50%" y1="100%" x2="50%" y2="0%">
+          <stop offset="0%" stopColor="#FF4500" />
+          <stop offset="40%" stopColor="#FF6B00" />
+          <stop offset="70%" stopColor="#FF8C00" />
+          <stop offset="100%" stopColor="#FFD700" />
+        </linearGradient>
+        <radialGradient id="coreGradient" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#FFFF00" />
+          <stop offset="50%" stopColor="#FFD700" />
+          <stop offset="100%" stopColor="#FF8C00" />
+        </radialGradient>
+      </defs>
+      {/* Outer flames */}
+      <path
+        d="M12 2C12 2 8 6 8 10C8 11.5 8.5 13 9.5 14C9 13 8.5 11.5 9 10C9.5 8.5 10.5 7.5 11 7C11 9 11.5 11 12 12C12.5 11 13 9 13 7C13.5 7.5 14.5 8.5 15 10C15.5 11.5 15 13 14.5 14C15.5 13 16 11.5 16 10C16 6 12 2 12 2Z"
+        fill="url(#fireGradient)"
+      />
+      <path
+        d="M12 22C7.5 22 4 18.5 4 14C4 10.5 6 7.5 8 5C8 8 9 11 12 14C15 11 16 8 16 5C18 7.5 20 10.5 20 14C20 18.5 16.5 22 12 22Z"
+        fill="url(#fireGradient)"
+      />
+      {/* Inner bright core */}
+      <ellipse cx="12" cy="15" rx="4" ry="5" fill="url(#coreGradient)" />
+      {/* Bright center */}
+      <ellipse cx="12" cy="15" rx="2" ry="2.5" fill="#FFFACD" opacity="0.9" />
+    </svg>
+  );
+}
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const { user, logout } = useAuth();
+
+  const filteredNavigation = navigation.filter((item) => {
+    if (!user) return false;
+    return item.roles.includes(user.role);
+  });
+
+  const getRoleBadgeColor = (role: string) => {
+    switch (role) {
+      case 'admin':
+        return 'bg-purple-500/20 text-purple-400 border border-purple-500/30';
+      case 'coach':
+        return 'bg-blaze-blue/20 text-blaze-blue border border-blaze-blue/30';
+      case 'player':
+        return 'bg-blaze-green/20 text-blaze-green border border-blaze-green/30';
+      default:
+        return 'bg-gray-500/20 text-gray-400 border border-gray-500/30';
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-blaze-bg">
       {/* Sidebar */}
-      <aside className="fixed inset-y-0 left-0 w-64 bg-white shadow-lg">
-        <div className="flex items-center justify-center h-16 bg-green-600">
-          <span className="text-xl font-bold text-white">Soccer Analytics</span>
+      <aside className="fixed inset-y-0 left-0 w-64 bg-blaze-surface border-r border-blaze-border flex flex-col">
+        {/* Logo */}
+        <div className="flex items-center justify-center h-16 border-b border-blaze-border">
+          <div className="flex items-center gap-2">
+            <div className="fire-icon">
+              <BlazeIcon className="w-8 h-8" />
+            </div>
+            <span className="text-xl font-bold text-gradient-blaze">Blaze Analytics</span>
+          </div>
         </div>
-        <nav className="mt-6">
-          {navigation.map((item) => {
+
+        {/* Navigation */}
+        <nav className="flex-1 mt-4 overflow-y-auto px-3">
+          {filteredNavigation.map((item) => {
             const isActive = router.pathname === item.href;
             return (
               <Link
                 key={item.name}
                 href={item.href}
-                className={`flex items-center px-6 py-3 text-sm font-medium transition-colors ${
+                className={`flex items-center px-4 py-3 mb-1 text-sm font-medium rounded-lg transition-all duration-200 ${
                   isActive
-                    ? 'bg-green-50 text-green-600 border-r-4 border-green-600'
-                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    ? 'bg-blaze-blue/20 text-blaze-blue border-l-2 border-blaze-blue shadow-glow-blue'
+                    : 'text-blaze-text-secondary hover:bg-blaze-surface-light hover:text-blaze-text'
                 }`}
               >
-                <item.icon className="w-5 h-5 mr-3" />
+                <item.icon className={`w-5 h-5 mr-3 ${isActive ? 'text-blaze-blue' : ''}`} />
                 {item.name}
               </Link>
             );
           })}
         </nav>
+
+        {/* User profile section */}
+        {user && (
+          <div className="border-t border-blaze-border p-4">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blaze-blue to-blaze-green flex items-center justify-center">
+                <User className="w-5 h-5 text-blaze-bg" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-blaze-text truncate">{user.name}</p>
+                <span
+                  className={`inline-block px-2 py-0.5 text-xs font-medium rounded-full ${getRoleBadgeColor(
+                    user.role
+                  )}`}
+                >
+                  {user.role}
+                </span>
+              </div>
+            </div>
+            <button
+              onClick={logout}
+              className="flex items-center gap-2 w-full px-3 py-2 text-sm text-blaze-text-secondary hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all duration-200"
+            >
+              <LogOut className="w-4 h-4" />
+              Sign out
+            </button>
+          </div>
+        )}
       </aside>
 
       {/* Main content */}
-      <main className="ml-64 p-8">
-        {children}
-      </main>
+      <main className="ml-64 p-8 min-h-screen">{children}</main>
     </div>
   );
 }

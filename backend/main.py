@@ -8,9 +8,30 @@ import os
 from database import engine, get_db, Base
 import models
 import schemas
+from events import router as events_router, Event
+from league import router as league_router
+from auth import router as auth_router, get_current_user, require_auth, require_role
+from admin import router as admin_router
+from chat import router as chat_router
+from videos import router as videos_router
 
 # Create tables
 Base.metadata.create_all(bind=engine)
+
+# Create events table
+Event.__table__.create(bind=engine, checkfirst=True)
+
+# Create league tables
+models.LeagueTable.__table__.create(bind=engine, checkfirst=True)
+models.LeagueStanding.__table__.create(bind=engine, checkfirst=True)
+
+# Create user tables
+models.User.__table__.create(bind=engine, checkfirst=True)
+models.AccessCodeLog.__table__.create(bind=engine, checkfirst=True)
+
+# Create team tables
+models.Team.__table__.create(bind=engine, checkfirst=True)
+models.TeamMember.__table__.create(bind=engine, checkfirst=True)
 
 app = FastAPI(
     title="Soccer Analytics Dashboard API",
@@ -27,17 +48,110 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Include routers
+app.include_router(auth_router)
+app.include_router(admin_router)
+app.include_router(events_router)
+app.include_router(league_router)
+app.include_router(chat_router)
+app.include_router(videos_router)
+
+# Create chat tables
+models.Conversation.__table__.create(bind=engine, checkfirst=True)
+models.ConversationParticipant.__table__.create(bind=engine, checkfirst=True)
+models.Message.__table__.create(bind=engine, checkfirst=True)
+
+# Create video tables
+models.MatchVideo.__table__.create(bind=engine, checkfirst=True)
+models.VideoClip.__table__.create(bind=engine, checkfirst=True)
+models.Highlight.__table__.create(bind=engine, checkfirst=True)
+models.HighlightClip.__table__.create(bind=engine, checkfirst=True)
+
+
+# Create default admin and team on startup
+@app.on_event("startup")
+def create_default_admin():
+    db = next(get_db())
+    try:
+        # Check if admin exists
+        admin = db.query(models.User).filter(
+            models.User.role == models.UserRole.admin,
+            models.User.status == models.UserStatus.approved
+        ).first()
+
+        if not admin:
+            # Create default admin
+            default_admin = models.User(
+                name="Administrator",
+                email="admin@soccer-analytics.local",
+                access_code="ADMIN1",
+                role=models.UserRole.admin,
+                status=models.UserStatus.approved
+            )
+            db.add(default_admin)
+
+            # Log the access code
+            log = models.AccessCodeLog(
+                user_id=1,  # Will be set after commit
+                access_code="ADMIN1",
+                generated_by=None
+            )
+
+            db.commit()
+
+            # Update log with correct user_id
+            log.user_id = default_admin.id
+            db.add(log)
+            db.commit()
+
+            print("Default admin created with access code: ADMIN1")
+
+        # Create default team if none exists
+        team = db.query(models.Team).first()
+        if not team:
+            default_team = models.Team(
+                name="School Varsity",
+                team_code="TEAM01"
+            )
+            db.add(default_team)
+            db.commit()
+            print("Default team created: 'School Varsity' with team code: TEAM01")
+    finally:
+        db.close()
+
 
 # ============== PLAYERS ==============
 
 @app.get("/api/players", response_model=List[schemas.Player])
-def get_players(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+def get_players(
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    # Players can only see themselves (if linked)
+    if current_user.role == models.UserRole.player and current_user.player_id:
+        players = db.query(models.Player).filter(
+            models.Player.id == current_user.player_id
+        ).all()
+        return players
+
+    # Admin and Coach can see all
     players = db.query(models.Player).offset(skip).limit(limit).all()
     return players
 
 
 @app.get("/api/players/{player_id}", response_model=schemas.Player)
-def get_player(player_id: int, db: Session = Depends(get_db)):
+def get_player(
+    player_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    # Players can only see themselves
+    if current_user.role == models.UserRole.player:
+        if current_user.player_id != player_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+
     player = db.query(models.Player).filter(models.Player.id == player_id).first()
     if not player:
         raise HTTPException(status_code=404, detail="Player not found")
@@ -45,7 +159,11 @@ def get_player(player_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/players", response_model=schemas.Player)
-def create_player(player: schemas.PlayerCreate, db: Session = Depends(get_db)):
+def create_player(
+    player: schemas.PlayerCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
     db_player = models.Player(**player.model_dump())
     db.add(db_player)
     db.commit()
@@ -54,7 +172,12 @@ def create_player(player: schemas.PlayerCreate, db: Session = Depends(get_db)):
 
 
 @app.put("/api/players/{player_id}", response_model=schemas.Player)
-def update_player(player_id: int, player: schemas.PlayerUpdate, db: Session = Depends(get_db)):
+def update_player(
+    player_id: int,
+    player: schemas.PlayerUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
     db_player = db.query(models.Player).filter(models.Player.id == player_id).first()
     if not db_player:
         raise HTTPException(status_code=404, detail="Player not found")
@@ -69,7 +192,11 @@ def update_player(player_id: int, player: schemas.PlayerUpdate, db: Session = De
 
 
 @app.delete("/api/players/{player_id}")
-def delete_player(player_id: int, db: Session = Depends(get_db)):
+def delete_player(
+    player_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
     db_player = db.query(models.Player).filter(models.Player.id == player_id).first()
     if not db_player:
         raise HTTPException(status_code=404, detail="Player not found")
@@ -78,16 +205,47 @@ def delete_player(player_id: int, db: Session = Depends(get_db)):
     return {"message": "Player deleted"}
 
 
+# Helper function to get team names for a user
+def get_user_team_names(user: models.User, db: Session) -> List[str]:
+    """Get list of team names the user is a member of"""
+    memberships = db.query(models.TeamMember).filter(models.TeamMember.user_id == user.id).all()
+    team_ids = [m.team_id for m in memberships]
+    if not team_ids:
+        return []
+    teams = db.query(models.Team).filter(models.Team.id.in_(team_ids)).all()
+    return [t.name for t in teams]
+
+
 # ============== MATCHES ==============
 
 @app.get("/api/matches", response_model=List[schemas.Match])
-def get_matches(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    matches = db.query(models.Match).order_by(models.Match.date.desc()).offset(skip).limit(limit).all()
+def get_matches(
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    query = db.query(models.Match)
+
+    # Coaches can only see matches for teams they are members of
+    if current_user.role == models.UserRole.coach:
+        team_names = get_user_team_names(current_user, db)
+        if team_names:
+            query = query.filter(models.Match.team.in_(team_names))
+        else:
+            # No team membership, return empty
+            return []
+
+    matches = query.order_by(models.Match.date.desc()).offset(skip).limit(limit).all()
     return matches
 
 
 @app.get("/api/matches/{match_id}", response_model=schemas.Match)
-def get_match(match_id: int, db: Session = Depends(get_db)):
+def get_match(
+    match_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
     match = db.query(models.Match).filter(models.Match.id == match_id).first()
     if not match:
         raise HTTPException(status_code=404, detail="Match not found")
@@ -95,7 +253,11 @@ def get_match(match_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/matches", response_model=schemas.Match)
-def create_match(match: schemas.MatchCreate, db: Session = Depends(get_db)):
+def create_match(
+    match: schemas.MatchCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_match = models.Match(**match.model_dump())
     db.add(db_match)
     db.commit()
@@ -104,7 +266,12 @@ def create_match(match: schemas.MatchCreate, db: Session = Depends(get_db)):
 
 
 @app.put("/api/matches/{match_id}", response_model=schemas.Match)
-def update_match(match_id: int, match: schemas.MatchUpdate, db: Session = Depends(get_db)):
+def update_match(
+    match_id: int,
+    match: schemas.MatchUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_match = db.query(models.Match).filter(models.Match.id == match_id).first()
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
@@ -119,7 +286,11 @@ def update_match(match_id: int, match: schemas.MatchUpdate, db: Session = Depend
 
 
 @app.delete("/api/matches/{match_id}")
-def delete_match(match_id: int, db: Session = Depends(get_db)):
+def delete_match(
+    match_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_match = db.query(models.Match).filter(models.Match.id == match_id).first()
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
@@ -134,26 +305,63 @@ def delete_match(match_id: int, db: Session = Depends(get_db)):
 def get_all_stats(
     player_id: Optional[int] = None,
     match_id: Optional[int] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
 ):
     query = db.query(models.PlayerStats)
+
+    # Players can only see their own stats
+    if current_user.role == models.UserRole.player:
+        if current_user.player_id:
+            query = query.filter(models.PlayerStats.player_id == current_user.player_id)
+        else:
+            return []  # No linked player, return empty
+
+    # Coaches can only see stats for matches belonging to their teams
+    if current_user.role == models.UserRole.coach:
+        team_names = get_user_team_names(current_user, db)
+        if team_names:
+            # Join with matches and filter by team
+            query = query.join(models.Match, models.PlayerStats.match_id == models.Match.id)
+            query = query.filter(models.Match.team.in_(team_names))
+        else:
+            return []  # No team membership
+
     if player_id:
+        # If player role requests different player_id, deny
+        if current_user.role == models.UserRole.player and player_id != current_user.player_id:
+            raise HTTPException(status_code=403, detail="Access denied")
         query = query.filter(models.PlayerStats.player_id == player_id)
     if match_id:
         query = query.filter(models.PlayerStats.match_id == match_id)
+
     return query.all()
 
 
 @app.get("/api/stats/{stat_id}", response_model=schemas.PlayerStatsWithDetails)
-def get_stat(stat_id: int, db: Session = Depends(get_db)):
+def get_stat(
+    stat_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
     stat = db.query(models.PlayerStats).filter(models.PlayerStats.id == stat_id).first()
     if not stat:
         raise HTTPException(status_code=404, detail="Stats not found")
+
+    # Players can only see their own stats
+    if current_user.role == models.UserRole.player:
+        if stat.player_id != current_user.player_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+
     return stat
 
 
 @app.post("/api/stats", response_model=schemas.PlayerStats)
-def create_stats(stats: schemas.PlayerStatsCreate, db: Session = Depends(get_db)):
+def create_stats(
+    stats: schemas.PlayerStatsCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     # Verify player and match exist
     player = db.query(models.Player).filter(models.Player.id == stats.player_id).first()
     if not player:
@@ -179,7 +387,12 @@ def create_stats(stats: schemas.PlayerStatsCreate, db: Session = Depends(get_db)
 
 
 @app.put("/api/stats/{stat_id}", response_model=schemas.PlayerStats)
-def update_stats(stat_id: int, stats: schemas.PlayerStatsUpdate, db: Session = Depends(get_db)):
+def update_stats(
+    stat_id: int,
+    stats: schemas.PlayerStatsUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_stats = db.query(models.PlayerStats).filter(models.PlayerStats.id == stat_id).first()
     if not db_stats:
         raise HTTPException(status_code=404, detail="Stats not found")
@@ -194,7 +407,11 @@ def update_stats(stat_id: int, stats: schemas.PlayerStatsUpdate, db: Session = D
 
 
 @app.delete("/api/stats/{stat_id}")
-def delete_stats(stat_id: int, db: Session = Depends(get_db)):
+def delete_stats(
+    stat_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_stats = db.query(models.PlayerStats).filter(models.PlayerStats.id == stat_id).first()
     if not db_stats:
         raise HTTPException(status_code=404, detail="Stats not found")
@@ -209,18 +426,34 @@ def delete_stats(stat_id: int, db: Session = Depends(get_db)):
 def get_positions(
     player_id: Optional[int] = None,
     match_id: Optional[int] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
 ):
     query = db.query(models.Position)
+
+    # Players can only see their own positions
+    if current_user.role == models.UserRole.player:
+        if current_user.player_id:
+            query = query.filter(models.Position.player_id == current_user.player_id)
+        else:
+            return []
+
     if player_id:
+        if current_user.role == models.UserRole.player and player_id != current_user.player_id:
+            raise HTTPException(status_code=403, detail="Access denied")
         query = query.filter(models.Position.player_id == player_id)
     if match_id:
         query = query.filter(models.Position.match_id == match_id)
+
     return query.all()
 
 
 @app.post("/api/positions", response_model=schemas.Position)
-def create_position(position: schemas.PositionCreate, db: Session = Depends(get_db)):
+def create_position(
+    position: schemas.PositionCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_position = models.Position(**position.model_dump())
     db.add(db_position)
     db.commit()
@@ -229,7 +462,11 @@ def create_position(position: schemas.PositionCreate, db: Session = Depends(get_
 
 
 @app.post("/api/positions/bulk", response_model=List[schemas.Position])
-def create_positions_bulk(data: schemas.PositionBulkCreate, db: Session = Depends(get_db)):
+def create_positions_bulk(
+    data: schemas.PositionBulkCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
     db_positions = [models.Position(**p.model_dump()) for p in data.positions]
     db.add_all(db_positions)
     db.commit()
@@ -242,7 +479,8 @@ def create_positions_bulk(data: schemas.PositionBulkCreate, db: Session = Depend
 def delete_positions(
     player_id: Optional[int] = None,
     match_id: Optional[int] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
 ):
     query = db.query(models.Position)
     if player_id:
@@ -258,7 +496,16 @@ def delete_positions(
 # ============== AGGREGATED STATS ==============
 
 @app.get("/api/players/{player_id}/season-stats", response_model=schemas.PlayerSeasonStats)
-def get_player_season_stats(player_id: int, db: Session = Depends(get_db)):
+def get_player_season_stats(
+    player_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    # Players can only see their own stats
+    if current_user.role == models.UserRole.player:
+        if current_user.player_id != player_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+
     player = db.query(models.Player).filter(models.Player.id == player_id).first()
     if not player:
         raise HTTPException(status_code=404, detail="Player not found")
@@ -299,18 +546,40 @@ def get_player_season_stats(player_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/team/season-stats")
-def get_team_season_stats(db: Session = Depends(get_db)):
+def get_team_season_stats(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
     """Get aggregated stats for all players"""
+    # Get team filter for coaches
+    team_filter_ids = None
+    if current_user.role == models.UserRole.coach:
+        team_names = get_user_team_names(current_user, db)
+        if team_names:
+            # Get match IDs for these teams
+            team_matches = db.query(models.Match.id).filter(models.Match.team.in_(team_names)).all()
+            team_filter_ids = [m.id for m in team_matches]
+            if not team_filter_ids:
+                return []  # No matches for these teams
+        else:
+            return []  # No team membership
+
     players = db.query(models.Player).all()
     team_stats = []
 
     for player in players:
-        stats = db.query(
+        query = db.query(
             func.count(models.PlayerStats.id).label('matches'),
             func.sum(models.PlayerStats.goals).label('goals'),
             func.sum(models.PlayerStats.assists).label('assists'),
             func.sum(models.PlayerStats.minutes_played).label('minutes'),
-        ).filter(models.PlayerStats.player_id == player.id).first()
+        ).filter(models.PlayerStats.player_id == player.id)
+
+        # Apply team filter for coaches
+        if team_filter_ids is not None:
+            query = query.filter(models.PlayerStats.match_id.in_(team_filter_ids))
+
+        stats = query.first()
 
         team_stats.append({
             "player_id": player.id,
@@ -329,8 +598,19 @@ def get_team_season_stats(db: Session = Depends(get_db)):
 # ============== COACH AI ==============
 
 @app.post("/api/coach-ai", response_model=schemas.CoachAIResponse)
-async def coach_ai_chat(request: schemas.CoachAIRequest, db: Session = Depends(get_db)):
+async def coach_ai_chat(
+    request: schemas.CoachAIRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
     """Get AI coaching feedback based on player stats"""
+
+    # Players can only ask about their own stats
+    if current_user.role == models.UserRole.player:
+        if request.player_id and request.player_id != current_user.player_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        # Force player_id to be their own
+        request.player_id = current_user.player_id
 
     stats_context = None
     context_text = ""
@@ -393,10 +673,22 @@ Recent {len(recent_stats)} matches stats:
         import anthropic
         client = anthropic.Anthropic(api_key=api_key)
 
-        system_prompt = """You are an experienced youth soccer coach AI assistant.
-        Provide helpful, encouraging, and actionable feedback for young players.
-        Focus on technique improvement, tactical awareness, and physical development appropriate for youth players.
-        Keep responses concise but specific."""
+        system_prompt = """You are an experienced fitness and conditioning coach AI assistant for youth soccer players.
+        Your focus is on PERSONAL FITNESS support - NOT tactical or game strategy advice (that's the team coach's role).
+
+        Areas you specialize in:
+        - Strength and conditioning programs
+        - Speed and agility training
+        - Injury prevention exercises
+        - Recovery protocols and rest optimization
+        - Nutrition guidance for athletes
+        - Flexibility and mobility work
+        - Building endurance and stamina
+        - Gym workout recommendations
+        - Managing training load and fatigue
+
+        Provide helpful, encouraging, and actionable fitness advice appropriate for youth players.
+        Keep responses concise but specific. Always prioritize player safety and proper form."""
 
         user_message = f"""
 {context_text}
