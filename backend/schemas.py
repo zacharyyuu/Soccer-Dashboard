@@ -100,6 +100,7 @@ class PlayerBase(BaseModel):
     number: Optional[int] = None
     position: Optional[str] = None
     alternative_positions: Optional[str] = None  # Comma-separated: "CM,CDM,CAM"
+    team: Optional[str] = None  # Team: School Varsity, YPL U18, First Team
     photo_url: Optional[str] = None
 
 
@@ -112,6 +113,7 @@ class PlayerUpdate(BaseModel):
     number: Optional[int] = None
     position: Optional[str] = None
     alternative_positions: Optional[str] = None
+    team: Optional[str] = None
     photo_url: Optional[str] = None
 
 

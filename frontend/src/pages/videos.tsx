@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import Layout from '@/components/Layout';
-import { videosAPI, matchesAPI, MatchVideo, Match } from '@/lib/api';
+import { videosAPI, matchesAPI, MatchVideo, Match, UploadProgress } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import Link from 'next/link';
 
@@ -17,11 +17,12 @@ function formatDuration(seconds: number | null): string {
 }
 
 export default function VideosPage() {
-  const { isAdmin, isCoach } = useAuth();
+  const { isAdmin, isCoach, isPlayer } = useAuth();
   const [videos, setVideos] = useState<MatchVideo[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadMatchId, setUploadMatchId] = useState<number | ''>('');
@@ -55,19 +56,42 @@ export default function VideosPage() {
 
     try {
       setUploading(true);
-      await videosAPI.upload(selectedFile, uploadTitle, uploadMatchId || undefined);
+      setUploadProgress(null);
+
+      // Use smart upload which handles chunked uploads for large files
+      await videosAPI.smartUpload(
+        selectedFile,
+        uploadTitle,
+        uploadMatchId || undefined,
+        (progress) => setUploadProgress(progress)
+      );
+
       setShowUploadModal(false);
       setUploadTitle('');
       setUploadMatchId('');
       setSelectedFile(null);
+      setUploadProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       await fetchData();
     } catch (error) {
       console.error('Error uploading video:', error);
-      alert(error instanceof Error ? error.message : 'Upload failed');
+      setUploadProgress({
+        phase: 'error',
+        progress: 0,
+        chunksUploaded: 0,
+        totalChunks: 0,
+        message: error instanceof Error ? error.message : 'Upload failed',
+      });
     } finally {
       setUploading(false);
     }
+  }
+
+  function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
   async function handleDelete(id: number) {
@@ -88,7 +112,7 @@ export default function VideosPage() {
     return `vs ${match.opponent} (${formatDate(match.date)})`;
   }
 
-  const canManage = isAdmin || isCoach;
+  const canManage = isAdmin || isCoach || isPlayer;
 
   return (
     <Layout>
@@ -96,8 +120,8 @@ export default function VideosPage() {
         {/* Header */}
         <div className="flex justify-between items-center">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">Video Library</h1>
-            <p className="text-gray-600">Upload and manage match videos</p>
+            <h1 className="text-2xl font-bold text-blaze-text">Video Library</h1>
+            <p className="text-blaze-text-secondary">Upload and manage match videos</p>
           </div>
           {canManage && (
             <button
@@ -114,11 +138,11 @@ export default function VideosPage() {
 
         {/* Filter */}
         <div className="bg-white rounded-lg shadow p-4">
-          <label className="block text-sm font-medium text-gray-700 mb-2">Filter by Match</label>
+          <label className="block text-sm font-medium text-blaze-text-secondary mb-2">Filter by Match</label>
           <select
             value={filterMatchId}
             onChange={(e) => setFilterMatchId(e.target.value ? Number(e.target.value) : '')}
-            className="w-full max-w-md border border-gray-300 rounded-lg px-3 py-2"
+            className="w-full max-w-md border border-blaze-border rounded-lg px-3 py-2"
           >
             <option value="">All Videos</option>
             {matches.map(match => (
@@ -139,8 +163,8 @@ export default function VideosPage() {
             <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
             </svg>
-            <h3 className="mt-2 text-sm font-medium text-gray-900">No videos</h3>
-            <p className="mt-1 text-sm text-gray-500">Get started by uploading a match video.</p>
+            <h3 className="mt-2 text-sm font-medium text-blaze-text">No videos</h3>
+            <p className="mt-1 text-sm text-blaze-text-muted">Get started by uploading a match video.</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -156,7 +180,7 @@ export default function VideosPage() {
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
-                        <svg className="w-16 h-16 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-16 h-16 text-blaze-text-secondary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
@@ -169,9 +193,9 @@ export default function VideosPage() {
                 </Link>
                 <div className="p-4">
                   <Link href={`/videos/${video.id}`}>
-                    <h3 className="font-semibold text-gray-900 hover:text-green-600 cursor-pointer">{video.title}</h3>
+                    <h3 className="font-semibold text-blaze-text hover:text-green-600 cursor-pointer">{video.title}</h3>
                   </Link>
-                  <p className="text-sm text-gray-500 mt-1">{getMatchLabel(video.match_id)}</p>
+                  <p className="text-sm text-blaze-text-muted mt-1">{getMatchLabel(video.match_id)}</p>
                   <div className="flex justify-between items-center mt-3">
                     <span className="text-xs text-gray-400">{formatDate(video.created_at)}</span>
                     {canManage && (
@@ -196,22 +220,22 @@ export default function VideosPage() {
               <h2 className="text-xl font-bold mb-4">Upload Video</h2>
               <form onSubmit={handleUpload} className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Title *</label>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Title *</label>
                   <input
                     type="text"
                     value={uploadTitle}
                     onChange={(e) => setUploadTitle(e.target.value)}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                    className="w-full border border-blaze-border rounded-lg px-3 py-2"
                     placeholder="e.g., Full Match vs Eagles"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Link to Match (optional)</label>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Link to Match (optional)</label>
                   <select
                     value={uploadMatchId}
                     onChange={(e) => setUploadMatchId(e.target.value ? Number(e.target.value) : '')}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                    className="w-full border border-blaze-border rounded-lg px-3 py-2"
                   >
                     <option value="">No match linked</option>
                     {matches.map(match => (
@@ -222,30 +246,70 @@ export default function VideosPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Video File *</label>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Video File *</label>
                   <input
                     ref={fileInputRef}
                     type="file"
                     accept="video/mp4,video/quicktime,video/x-msvideo,video/webm"
                     onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                    className="w-full border border-blaze-border rounded-lg px-3 py-2"
                     required
+                    disabled={uploading}
                   />
-                  <p className="text-xs text-gray-500 mt-1">Supported: MP4, MOV, AVI, WebM</p>
+                  {selectedFile && (
+                    <p className="text-xs text-blaze-text-secondary mt-1">
+                      {selectedFile.name} ({formatFileSize(selectedFile.size)})
+                      {selectedFile.size > 50 * 1024 * 1024 && (
+                        <span className="text-blue-600 ml-1">• Will use chunked upload</span>
+                      )}
+                    </p>
+                  )}
+                  <p className="text-xs text-blaze-text-muted mt-1">Supported: MP4, MOV, AVI, WebM (large files OK)</p>
                 </div>
+
+                {/* Upload Progress */}
+                {uploadProgress && (
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-sm">
+                      <span className={uploadProgress.phase === 'error' ? 'text-red-600' : 'text-blaze-text-secondary'}>
+                        {uploadProgress.message}
+                      </span>
+                      <span className="text-blaze-text-muted">{uploadProgress.progress}%</span>
+                    </div>
+                    <div className="w-full bg-blaze-surface-light rounded-full h-3 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          uploadProgress.phase === 'error' ? 'bg-red-500' :
+                          uploadProgress.phase === 'complete' ? 'bg-green-500' :
+                          'bg-blue-500'
+                        }`}
+                        style={{ width: `${uploadProgress.progress}%` }}
+                      />
+                    </div>
+                    {uploadProgress.totalChunks > 1 && uploadProgress.phase === 'uploading' && (
+                      <p className="text-xs text-blaze-text-muted text-center">
+                        Chunk {uploadProgress.chunksUploaded} of {uploadProgress.totalChunks}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex justify-end gap-3 pt-4">
                   <button
                     type="button"
                     onClick={() => {
-                      setShowUploadModal(false);
-                      setUploadTitle('');
-                      setUploadMatchId('');
-                      setSelectedFile(null);
+                      if (!uploading) {
+                        setShowUploadModal(false);
+                        setUploadTitle('');
+                        setUploadMatchId('');
+                        setSelectedFile(null);
+                        setUploadProgress(null);
+                      }
                     }}
-                    className="px-4 py-2 text-gray-600 hover:text-gray-800"
+                    className="px-4 py-2 text-blaze-text-secondary hover:text-gray-800 disabled:opacity-50"
                     disabled={uploading}
                   >
-                    Cancel
+                    {uploading ? 'Please wait...' : 'Cancel'}
                   </button>
                   <button
                     type="submit"

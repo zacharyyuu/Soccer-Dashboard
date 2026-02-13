@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/router';
 import Layout from '@/components/Layout';
-import { clipsAPI, highlightsAPI, VideoClip, Highlight } from '@/lib/api';
+import { clipsAPI, highlightsAPI, videosAPI, VideoClip, Highlight, MatchVideo } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import Link from 'next/link';
 
@@ -19,15 +20,33 @@ function formatDate(dateString: string): string {
 }
 
 export default function ClipsPage() {
-  const { isAdmin, isCoach } = useAuth();
+  const router = useRouter();
+  const { isAdmin, isCoach, isPlayer } = useAuth();
   const [clips, setClips] = useState<VideoClip[]>([]);
   const [highlights, setHighlights] = useState<Highlight[]>([]);
+  const [videos, setVideos] = useState<MatchVideo[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
+  const [filterVideoId, setFilterVideoId] = useState<number | ''>('');
   const [filterPlayer, setFilterPlayer] = useState('');
   const [filterEventType, setFilterEventType] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+
+  // Read URL params on mount
+  useEffect(() => {
+    if (router.isReady) {
+      if (router.query.video_id) {
+        setFilterVideoId(Number(router.query.video_id));
+      }
+      if (router.query.player) {
+        setFilterPlayer(router.query.player as string);
+      }
+      if (router.query.event_type) {
+        setFilterEventType(router.query.event_type as string);
+      }
+    }
+  }, [router.isReady, router.query]);
 
   // Selection for highlight creation
   const [selectedClips, setSelectedClips] = useState<Set<number>>(new Set());
@@ -40,22 +59,27 @@ export default function ClipsPage() {
   const [shareUrl, setShareUrl] = useState('');
 
   useEffect(() => {
-    fetchData();
-  }, [filterPlayer, filterEventType, filterStatus]);
+    if (router.isReady) {
+      fetchData();
+    }
+  }, [router.isReady, filterVideoId, filterPlayer, filterEventType, filterStatus]);
 
   async function fetchData() {
     try {
       setLoading(true);
-      const [clipsData, highlightsData] = await Promise.all([
+      const [clipsData, highlightsData, videosData] = await Promise.all([
         clipsAPI.getAll({
+          video_id: filterVideoId || undefined,
           player_name: filterPlayer || undefined,
           event_type: filterEventType || undefined,
           status: filterStatus || undefined,
         }),
         highlightsAPI.getAll(),
+        videosAPI.getAll(),
       ]);
       setClips(clipsData);
       setHighlights(highlightsData);
+      setVideos(videosData);
     } catch (error) {
       console.error('Error fetching clips:', error);
     } finally {
@@ -142,8 +166,38 @@ export default function ClipsPage() {
     window.open(`https://wa.me/?text=${encodeURIComponent('Check out this clip: ' + url)}`, '_blank');
   }
 
-  const canManage = isAdmin || isCoach;
+  // Quick player highlight creation
+  async function createPlayerHighlight(playerName: string) {
+    const playerClips = clips.filter(c => c.player_name === playerName && c.status === 'ready');
+    if (playerClips.length === 0) {
+      alert('No ready clips for this player');
+      return;
+    }
+
+    const title = `${playerName} Highlights`;
+    try {
+      setCreating(true);
+      const highlight = await highlightsAPI.create({
+        title,
+        clip_ids: playerClips.map(c => c.id),
+      });
+      window.location.href = `/highlights/${highlight.id}`;
+    } catch (error) {
+      console.error('Error creating highlight:', error);
+      alert('Failed to create highlight');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  function getVideoTitle(videoId: number): string {
+    const video = videos.find(v => v.id === videoId);
+    return video?.title || `Video ${videoId}`;
+  }
+
+  const canManage = isAdmin || isCoach || isPlayer;
   const uniquePlayers = [...new Set(clips.map(c => c.player_name).filter(Boolean))];
+  const filteredVideoTitle = filterVideoId ? getVideoTitle(Number(filterVideoId)) : null;
 
   return (
     <Layout>
@@ -151,8 +205,8 @@ export default function ClipsPage() {
         {/* Header */}
         <div className="flex justify-between items-center">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">Clips Library</h1>
-            <p className="text-gray-600">Browse and manage video clips</p>
+            <h1 className="text-2xl font-bold text-blaze-text">Clips Library</h1>
+            <p className="text-blaze-text-secondary">Browse and manage video clips</p>
           </div>
           {canManage && selectedClips.size > 0 && (
             <button
@@ -167,15 +221,56 @@ export default function ClipsPage() {
           )}
         </div>
 
+        {/* Filter context banner */}
+        {(filteredVideoTitle || filterPlayer) && (
+          <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+              </svg>
+              <span className="text-blue-800">
+                Showing clips
+                {filteredVideoTitle && <> from <strong>{filteredVideoTitle}</strong></>}
+                {filterPlayer && <> for <strong>{filterPlayer}</strong></>}
+              </span>
+            </div>
+            <button
+              onClick={() => {
+                setFilterVideoId('');
+                setFilterPlayer('');
+                setFilterEventType('');
+                setFilterStatus('');
+                router.push('/clips', undefined, { shallow: true });
+              }}
+              className="text-blue-600 hover:text-blue-800 text-sm"
+            >
+              Clear all filters
+            </button>
+          </div>
+        )}
+
         {/* Filters */}
         <div className="bg-white rounded-lg shadow p-4">
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Player</label>
+              <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Video</label>
+              <select
+                value={filterVideoId}
+                onChange={(e) => setFilterVideoId(e.target.value ? Number(e.target.value) : '')}
+                className="w-full border border-blaze-border rounded-lg px-3 py-2"
+              >
+                <option value="">All Videos</option>
+                {videos.map(video => (
+                  <option key={video.id} value={video.id}>{video.title}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Player</label>
               <select
                 value={filterPlayer}
                 onChange={(e) => setFilterPlayer(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                className="w-full border border-blaze-border rounded-lg px-3 py-2"
               >
                 <option value="">All Players</option>
                 {uniquePlayers.map(player => (
@@ -184,11 +279,11 @@ export default function ClipsPage() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Event Type</label>
+              <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Event Type</label>
               <select
                 value={filterEventType}
                 onChange={(e) => setFilterEventType(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                className="w-full border border-blaze-border rounded-lg px-3 py-2"
               >
                 <option value="">All Types</option>
                 {EVENT_TYPES.map(type => (
@@ -197,11 +292,11 @@ export default function ClipsPage() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
+              <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Status</label>
               <select
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                className="w-full border border-blaze-border rounded-lg px-3 py-2"
               >
                 <option value="">All Statuses</option>
                 <option value="ready">Ready</option>
@@ -214,7 +309,7 @@ export default function ClipsPage() {
               <div className="flex items-end gap-2">
                 <button
                   onClick={selectAllReady}
-                  className="px-3 py-2 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg"
+                  className="px-3 py-2 text-sm bg-blaze-surface-light hover:bg-blaze-surface rounded-lg"
                 >
                   Select All Ready
                 </button>
@@ -229,6 +324,29 @@ export default function ClipsPage() {
               </div>
             )}
           </div>
+
+          {/* Quick Player Highlight Actions */}
+          {canManage && uniquePlayers.length > 0 && (
+            <div className="mt-4 pt-4 border-t">
+              <p className="text-sm font-medium text-blaze-text-secondary mb-2">Quick Player Highlights:</p>
+              <div className="flex flex-wrap gap-2">
+                {uniquePlayers.map(player => {
+                  const playerClipCount = clips.filter(c => c.player_name === player && c.status === 'ready').length;
+                  if (playerClipCount === 0) return null;
+                  return (
+                    <button
+                      key={player}
+                      onClick={() => createPlayerHighlight(player as string)}
+                      disabled={creating}
+                      className="px-3 py-1.5 text-sm bg-green-50 text-green-700 hover:bg-green-100 rounded-lg border border-green-200 disabled:opacity-50"
+                    >
+                      {player} ({playerClipCount})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Clips Grid */}
@@ -238,11 +356,11 @@ export default function ClipsPage() {
           </div>
         ) : clips.length === 0 ? (
           <div className="text-center py-12 bg-white rounded-lg shadow">
-            <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="mx-auto h-12 w-12 text-blaze-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
             </svg>
-            <h3 className="mt-2 text-sm font-medium text-gray-900">No clips</h3>
-            <p className="mt-1 text-sm text-gray-500">Create clips from videos in the video editor.</p>
+            <h3 className="mt-2 text-sm font-medium text-blaze-text">No clips</h3>
+            <p className="mt-1 text-sm text-blaze-text-muted">Create clips from videos in the video editor.</p>
             <Link href="/videos" className="mt-4 inline-block text-green-600 hover:text-green-800">
               Go to Videos →
             </Link>
@@ -266,7 +384,7 @@ export default function ClipsPage() {
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center">
-                      <svg className="w-12 h-12 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <svg className="w-12 h-12 text-blaze-text-secondary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                       </svg>
@@ -279,7 +397,7 @@ export default function ClipsPage() {
                     clip.status === 'ready' ? 'bg-green-500 text-white' :
                     clip.status === 'processing' ? 'bg-yellow-500 text-white' :
                     clip.status === 'failed' ? 'bg-red-500 text-white' :
-                    'bg-gray-500 text-white'
+                    'bg-blaze-surface-light0 text-white'
                   }`}>
                     {clip.status}
                   </div>
@@ -289,7 +407,7 @@ export default function ClipsPage() {
                       className={`absolute top-2 left-2 w-6 h-6 rounded border-2 flex items-center justify-center ${
                         selectedClips.has(clip.id)
                           ? 'bg-green-500 border-green-500 text-white'
-                          : 'bg-white border-gray-300'
+                          : 'bg-white border-blaze-border'
                       }`}
                     >
                       {selectedClips.has(clip.id) && (
@@ -304,9 +422,10 @@ export default function ClipsPage() {
                 {/* Info */}
                 <div className="p-3">
                   <h3 className="font-medium text-sm truncate">{clip.title}</h3>
+                  <p className="text-xs text-blaze-text-muted truncate">{getVideoTitle(clip.video_id)}</p>
                   <div className="flex items-center gap-2 mt-1">
                     {clip.player_name && (
-                      <span className="text-xs text-gray-500">{clip.player_name}</span>
+                      <span className="text-xs text-blaze-text-muted">{clip.player_name}</span>
                     )}
                     {clip.event_type && (
                       <span className="text-xs px-2 py-0.5 bg-blue-100 text-blue-800 rounded">
@@ -314,7 +433,7 @@ export default function ClipsPage() {
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-gray-400 mt-1">{formatDate(clip.created_at)}</p>
+                  <p className="text-xs text-blaze-text-muted mt-1">{formatDate(clip.created_at)}</p>
 
                   {/* Actions */}
                   {canManage && (
@@ -356,17 +475,17 @@ export default function ClipsPage() {
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
             <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4">
               <h2 className="text-xl font-bold mb-4">Create Highlight</h2>
-              <p className="text-gray-600 mb-4">
+              <p className="text-blaze-text-secondary mb-4">
                 Creating highlight with {selectedClips.size} clip{selectedClips.size !== 1 ? 's' : ''}
               </p>
               <form onSubmit={handleCreateHighlight} className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Title *</label>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Title *</label>
                   <input
                     type="text"
                     value={highlightTitle}
                     onChange={(e) => setHighlightTitle(e.target.value)}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                    className="w-full border border-blaze-border rounded-lg px-3 py-2"
                     placeholder="e.g., Best Goals of the Season"
                     required
                   />
@@ -375,7 +494,7 @@ export default function ClipsPage() {
                   <button
                     type="button"
                     onClick={() => setShowHighlightModal(false)}
-                    className="px-4 py-2 text-gray-600 hover:text-gray-800"
+                    className="px-4 py-2 text-blaze-text-secondary hover:text-blaze-text"
                     disabled={creating}
                   >
                     Cancel
@@ -400,17 +519,17 @@ export default function ClipsPage() {
               <h2 className="text-xl font-bold mb-4">Share Clip</h2>
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Share Link</label>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Share Link</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={shareUrl}
                       readOnly
-                      className="flex-1 border border-gray-300 rounded-lg px-3 py-2 bg-gray-50"
+                      className="flex-1 border border-blaze-border rounded-lg px-3 py-2 bg-blaze-surface-light"
                     />
                     <button
                       onClick={() => copyToClipboard(shareUrl)}
-                      className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg"
+                      className="px-4 py-2 bg-blaze-surface-light hover:bg-blaze-surface rounded-lg"
                     >
                       Copy
                     </button>
@@ -429,7 +548,7 @@ export default function ClipsPage() {
                 </div>
                 <button
                   onClick={() => setShowShareModal(false)}
-                  className="w-full px-4 py-2 text-gray-600 hover:text-gray-800"
+                  className="w-full px-4 py-2 text-blaze-text-secondary hover:text-blaze-text"
                 >
                   Close
                 </button>

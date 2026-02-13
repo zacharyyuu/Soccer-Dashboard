@@ -126,6 +126,7 @@ def create_default_admin():
 def get_players(
     skip: int = 0,
     limit: int = 100,
+    team: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_auth)
 ):
@@ -136,8 +137,11 @@ def get_players(
         ).all()
         return players
 
-    # Admin and Coach can see all
-    players = db.query(models.Player).offset(skip).limit(limit).all()
+    # Admin and Coach can see all, optionally filtered by team
+    query = db.query(models.Player)
+    if team:
+        query = query.filter(models.Player.team == team)
+    players = query.offset(skip).limit(limit).all()
     return players
 
 

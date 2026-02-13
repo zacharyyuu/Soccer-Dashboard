@@ -56,6 +56,7 @@ class Player(Base):
     number = Column(Integer)
     position = Column(String(50))  # Primary position
     alternative_positions = Column(String(200))  # Comma-separated alternative positions
+    team = Column(String(100), nullable=True)  # Team: School Varsity, YPL U18, First Team, etc.
     photo_url = Column(String(500))
     created_at = Column(DateTime, default=datetime.utcnow)
 

@@ -3,32 +3,35 @@
 @tailwind utilities;
 
 :root {
-  --foreground-rgb: 0, 0, 0;
-  --background-start-rgb: 245, 247, 250;
-  --background-end-rgb: 255, 255, 255;
+  --blaze-bg: #121212;
+  --blaze-surface: #1E1E1E;
+  --blaze-surface-light: #2A2A2A;
+  --blaze-blue: #00A3FF;
+  --blaze-green: #00FF85;
+  --blaze-orange: #FF6B35;
+  --blaze-text: #FFFFFF;
+  --blaze-text-secondary: #B3B3B3;
 }
 
 body {
-  color: rgb(var(--foreground-rgb));
-  background: linear-gradient(
-    to bottom,
-    rgb(var(--background-start-rgb)),
-    rgb(var(--background-end-rgb))
-  );
+  color: var(--blaze-text);
+  background: var(--blaze-bg);
   min-height: 100vh;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 }
 
-/* Custom scrollbar */
+/* Custom scrollbar - Dark theme */
 ::-webkit-scrollbar {
   width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #f1f1f1;
+  background: #1E1E1E;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #888;
+  background: #444;
   border-radius: 4px;
 }
 
@@ -38,7 +41,115 @@ body {
 
 /* Card hover effects */
 .card-hover {
-  @apply transition-all duration-200 hover:shadow-lg hover:-translate-y-1;
+  @apply transition-all duration-300 hover:shadow-lg hover:-translate-y-1;
+}
+
+/* Blaze glow effects */
+.glow-blue {
+  box-shadow: 0 0 20px rgba(0, 163, 255, 0.3);
+}
+
+.glow-green {
+  box-shadow: 0 0 20px rgba(0, 255, 133, 0.3);
+}
+
+.glow-orange {
+  box-shadow: 0 0 20px rgba(255, 107, 53, 0.3);
+}
+
+/* Blaze gradient text */
+.text-gradient-blaze {
+  background: linear-gradient(135deg, #00A3FF 0%, #00FF85 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* Blaze button styles */
+.btn-blaze {
+  @apply px-4 py-2 bg-blaze-blue text-white font-medium rounded-lg transition-all duration-200;
+  @apply hover:bg-blaze-blue-light hover:shadow-glow-blue;
+}
+
+.btn-blaze-outline {
+  @apply px-4 py-2 border border-blaze-blue text-blaze-blue font-medium rounded-lg transition-all duration-200;
+  @apply hover:bg-blaze-blue hover:text-white hover:shadow-glow-blue;
+}
+
+.btn-success {
+  @apply px-4 py-2 bg-blaze-green text-blaze-bg font-medium rounded-lg transition-all duration-200;
+  @apply hover:shadow-glow-green;
+}
+
+/* Card styles */
+.blaze-card {
+  @apply bg-blaze-surface rounded-xl border border-blaze-border p-6;
+  @apply transition-all duration-300 hover:border-blaze-blue/30;
+}
+
+/* Input styles for dark theme */
+.blaze-input {
+  @apply w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg;
+  @apply text-blaze-text placeholder-blaze-text-muted;
+  @apply focus:outline-none focus:ring-2 focus:ring-blaze-blue focus:border-transparent;
+  @apply transition-all duration-200;
+}
+
+.blaze-select {
+  @apply w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg;
+  @apply text-blaze-text;
+  @apply focus:outline-none focus:ring-2 focus:ring-blaze-blue focus:border-transparent;
+  @apply transition-all duration-200;
+}
+
+/* Select and option styling for dark theme */
+select {
+  background-color: #2A2A2A;
+  color: #FFFFFF;
+}
+
+select option {
+  background-color: #2A2A2A;
+  color: #FFFFFF;
+  padding: 8px;
+}
+
+select optgroup {
+  background-color: #1E1E1E;
+  color: #B3B3B3;
+  font-weight: bold;
+}
+
+/* Input styling for dark theme */
+input[type="text"],
+input[type="number"],
+input[type="email"],
+input[type="password"],
+input[type="date"],
+textarea {
+  background-color: #2A2A2A;
+  color: #FFFFFF;
+  border-color: #333333;
+}
+
+input[type="text"]::placeholder,
+input[type="number"]::placeholder,
+input[type="email"]::placeholder,
+input[type="password"]::placeholder,
+textarea::placeholder {
+  color: #666666;
+}
+
+input[type="text"]:focus,
+input[type="number"]:focus,
+input[type="email"]:focus,
+input[type="password"]:focus,
+input[type="date"]:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: #00A3FF;
+  box-shadow: 0 0 0 2px rgba(0, 163, 255, 0.2);
 }
 
 /* Pitch background pattern */
@@ -48,4 +159,46 @@ body {
     linear-gradient(rgba(255,255,255,0.1) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255,255,255,0.1) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+
+/* Stats badge colors */
+.stat-positive {
+  @apply text-blaze-green;
+}
+
+.stat-negative {
+  @apply text-red-500;
+}
+
+.stat-neutral {
+  @apply text-blaze-text-secondary;
+}
+
+/* Progress bar animations */
+@keyframes progress-glow {
+  0%, 100% { box-shadow: 0 0 5px rgba(0, 163, 255, 0.5); }
+  50% { box-shadow: 0 0 15px rgba(0, 163, 255, 0.8); }
+}
+
+.progress-animated {
+  animation: progress-glow 2s ease-in-out infinite;
+}
+
+/* Fire icon animation */
+@keyframes flicker {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.8; transform: scale(1.05); }
+}
+
+.fire-icon {
+  animation: flicker 1.5s ease-in-out infinite;
+}
+
+/* Modal backdrop */
+.modal-backdrop {
+  @apply fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50;
+}
+
+.modal-content {
+  @apply bg-blaze-surface rounded-xl border border-blaze-border p-6 max-h-[90vh] overflow-y-auto;
 }

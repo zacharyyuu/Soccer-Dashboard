@@ -22,13 +22,13 @@ function getHighlightTypeColor(type: string): string {
   switch (type) {
     case 'match': return 'bg-blue-100 text-blue-800';
     case 'player': return 'bg-purple-100 text-purple-800';
-    case 'custom': return 'bg-gray-100 text-gray-800';
-    default: return 'bg-gray-100 text-gray-800';
+    case 'custom': return 'bg-blaze-surface-light text-blaze-text';
+    default: return 'bg-blaze-surface-light text-blaze-text';
   }
 }
 
 export default function HighlightsPage() {
-  const { isAdmin, isCoach } = useAuth();
+  const { isAdmin, isCoach, isPlayer } = useAuth();
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState('');
@@ -87,7 +87,7 @@ export default function HighlightsPage() {
     window.open(`https://wa.me/?text=${encodeURIComponent('Check out this highlight reel: ' + url)}`, '_blank');
   }
 
-  const canManage = isAdmin || isCoach;
+  const canManage = isAdmin || isCoach || isPlayer;
 
   return (
     <Layout>
@@ -95,8 +95,8 @@ export default function HighlightsPage() {
         {/* Header */}
         <div className="flex justify-between items-center">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">Highlights</h1>
-            <p className="text-gray-600">View and manage highlight reels</p>
+            <h1 className="text-2xl font-bold text-blaze-text">Highlights</h1>
+            <p className="text-blaze-text-secondary">View and manage highlight reels</p>
           </div>
           {canManage && (
             <Link
@@ -113,7 +113,7 @@ export default function HighlightsPage() {
 
         {/* Filter */}
         <div className="bg-white rounded-lg shadow p-4">
-          <label className="block text-sm font-medium text-gray-700 mb-2">Filter by Type</label>
+          <label className="block text-sm font-medium text-blaze-text-secondary mb-2">Filter by Type</label>
           <select
             value={filterType}
             onChange={(e) => setFilterType(e.target.value)}
@@ -133,11 +133,11 @@ export default function HighlightsPage() {
           </div>
         ) : highlights.length === 0 ? (
           <div className="text-center py-12 bg-white rounded-lg shadow">
-            <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="mx-auto h-12 w-12 text-blaze-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
             </svg>
-            <h3 className="mt-2 text-sm font-medium text-gray-900">No highlights</h3>
-            <p className="mt-1 text-sm text-gray-500">Create highlights by selecting clips.</p>
+            <h3 className="mt-2 text-sm font-medium text-blaze-text">No highlights</h3>
+            <p className="mt-1 text-sm text-blaze-text-muted">Create highlights by selecting clips.</p>
             <Link href="/clips" className="mt-4 inline-block text-green-600 hover:text-green-800">
               Go to Clips →
             </Link>
@@ -151,13 +151,13 @@ export default function HighlightsPage() {
                   <div className="relative aspect-video bg-gray-900 cursor-pointer">
                     {highlight.thumbnail_path ? (
                       <img
-                        src={highlightsAPI.getStreamUrl(highlight.id).replace('/stream', '/thumbnail')}
+                        src={highlightsAPI.getThumbnailUrl(highlight.id)}
                         alt={highlight.title}
                         className="w-full h-full object-cover"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
-                        <svg className="w-16 h-16 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-16 h-16 text-blaze-text-secondary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
                         </svg>
                       </div>
@@ -176,14 +176,14 @@ export default function HighlightsPage() {
                 {/* Info */}
                 <div className="p-4">
                   <Link href={`/highlights/${highlight.id}`}>
-                    <h3 className="font-semibold text-gray-900 hover:text-green-600 cursor-pointer">{highlight.title}</h3>
+                    <h3 className="font-semibold text-blaze-text hover:text-green-600 cursor-pointer">{highlight.title}</h3>
                   </Link>
                   <div className="flex items-center gap-2 mt-2">
                     <span className={`text-xs px-2 py-1 rounded ${getHighlightTypeColor(highlight.highlight_type)}`}>
                       {getHighlightTypeLabel(highlight.highlight_type)}
                     </span>
                   </div>
-                  <p className="text-sm text-gray-500 mt-2">{formatDate(highlight.created_at)}</p>
+                  <p className="text-sm text-blaze-text-muted mt-2">{formatDate(highlight.created_at)}</p>
 
                   {/* Actions */}
                   <div className="flex gap-3 mt-4 pt-4 border-t">
@@ -233,7 +233,7 @@ export default function HighlightsPage() {
               <h2 className="text-xl font-bold mb-4">Share Highlight</h2>
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Share Link</label>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Share Link</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -243,7 +243,7 @@ export default function HighlightsPage() {
                     />
                     <button
                       onClick={() => copyToClipboard(shareUrl)}
-                      className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg"
+                      className="px-4 py-2 bg-blaze-surface-light hover:bg-gray-200 rounded-lg"
                     >
                       Copy
                     </button>
@@ -262,7 +262,7 @@ export default function HighlightsPage() {
                 </div>
                 <button
                   onClick={() => setShowShareModal(false)}
-                  className="w-full px-4 py-2 text-gray-600 hover:text-gray-800"
+                  className="w-full px-4 py-2 text-blaze-text-secondary hover:text-blaze-text"
                 >
                   Close
                 </button>

@@ -1,13 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, Request
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from sqlalchemy.orm import Session
 from typing import Optional, List
 import secrets
 import os
 import aiofiles
 from pathlib import Path
+import mimetypes
 
-from database import get_db
+from database import get_db, SessionLocal
 from auth import require_auth, require_role
 import models
 import schemas
@@ -19,10 +20,46 @@ router = APIRouter(prefix="/api", tags=["videos"])
 TEMP_UPLOAD_DIR = Path(__file__).parent / "temp_uploads"
 TEMP_UPLOAD_DIR.mkdir(exist_ok=True)
 
+# Chunked upload directory
+CHUNKS_DIR = TEMP_UPLOAD_DIR / "chunks"
+CHUNKS_DIR.mkdir(exist_ok=True)
+
 
 def generate_share_token() -> str:
     """Generate a secure share token."""
     return secrets.token_urlsafe(32)
+
+
+def get_range_header(range_header: str, file_size: int):
+    """Parse Range header and return start, end bytes."""
+    if not range_header:
+        return 0, file_size - 1
+
+    range_spec = range_header.replace("bytes=", "")
+    parts = range_spec.split("-")
+
+    start = int(parts[0]) if parts[0] else 0
+    end = int(parts[1]) if parts[1] else file_size - 1
+
+    # Ensure valid range
+    start = max(0, min(start, file_size - 1))
+    end = max(start, min(end, file_size - 1))
+
+    return start, end
+
+
+async def stream_file_range(file_path: str, start: int, end: int, chunk_size: int = 1024 * 1024):
+    """Stream file bytes from start to end position."""
+    async with aiofiles.open(file_path, "rb") as f:
+        await f.seek(start)
+        remaining = end - start + 1
+        while remaining > 0:
+            read_size = min(chunk_size, remaining)
+            data = await f.read(read_size)
+            if not data:
+                break
+            remaining -= len(data)
+            yield data
 
 
 # ============== VIDEO ENDPOINTS ==============
@@ -69,22 +106,205 @@ async def upload_video(
     db.commit()
     db.refresh(video)
 
-    # Process video in background
+    # Process video in background (use own session)
+    video_id = video.id
+    temp_path_str = str(temp_path)
+
     async def process_video():
+        bg_db = SessionLocal()
         try:
             storage_path, thumbnail_path, duration = await video_processing.process_uploaded_video(
-                video.id, str(temp_path)
+                video_id, temp_path_str
             )
-            video.storage_path = storage_path
-            video.thumbnail_path = thumbnail_path
-            video.duration = duration
-            db.commit()
+            bg_video = bg_db.query(models.MatchVideo).filter(models.MatchVideo.id == video_id).first()
+            if bg_video:
+                bg_video.storage_path = storage_path
+                bg_video.thumbnail_path = thumbnail_path
+                bg_video.duration = duration
+                bg_db.commit()
         except Exception as e:
             print(f"Error processing video: {e}")
+        finally:
+            bg_db.close()
 
     background_tasks.add_task(process_video)
 
     return video
+
+
+# ============== CHUNKED UPLOAD ENDPOINTS ==============
+
+@router.post("/videos/upload/init")
+async def init_chunked_upload(
+    filename: str = Form(...),
+    filesize: int = Form(...),
+    total_chunks: int = Form(...),
+    title: str = Form(...),
+    match_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
+    """Initialize a chunked upload session."""
+    # Generate unique upload ID
+    upload_id = secrets.token_hex(16)
+
+    # Create directory for this upload's chunks
+    upload_dir = CHUNKS_DIR / upload_id
+    upload_dir.mkdir(exist_ok=True)
+
+    # Store upload metadata
+    metadata = {
+        "upload_id": upload_id,
+        "filename": filename,
+        "filesize": filesize,
+        "total_chunks": total_chunks,
+        "title": title,
+        "match_id": match_id,
+        "user_id": current_user.id,
+        "chunks_received": 0,
+    }
+
+    # Save metadata
+    import json
+    with open(upload_dir / "metadata.json", "w") as f:
+        json.dump(metadata, f)
+
+    return {"upload_id": upload_id, "message": "Upload initialized"}
+
+
+@router.post("/videos/upload/chunk")
+async def upload_chunk(
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    chunk: UploadFile = File(...),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
+    """Upload a single chunk of the video file."""
+    import json
+
+    upload_dir = CHUNKS_DIR / upload_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="Upload session not found")
+
+    # Read metadata
+    metadata_path = upload_dir / "metadata.json"
+    with open(metadata_path, "r") as f:
+        metadata = json.load(f)
+
+    # Save chunk
+    chunk_path = upload_dir / f"chunk_{chunk_index:05d}"
+    try:
+        async with aiofiles.open(chunk_path, "wb") as f:
+            content = await chunk.read()
+            await f.write(content)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save chunk: {str(e)}")
+
+    # Update metadata
+    metadata["chunks_received"] = len(list(upload_dir.glob("chunk_*")))
+    with open(metadata_path, "w") as f:
+        json.dump(metadata, f)
+
+    return {
+        "message": f"Chunk {chunk_index + 1}/{metadata['total_chunks']} received",
+        "chunks_received": metadata["chunks_received"],
+        "total_chunks": metadata["total_chunks"]
+    }
+
+
+@router.post("/videos/upload/complete", response_model=schemas.MatchVideo)
+async def complete_chunked_upload(
+    upload_id: str = Form(...),
+    background_tasks: BackgroundTasks = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
+    """Complete the chunked upload by assembling all chunks."""
+    import json
+
+    upload_dir = CHUNKS_DIR / upload_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="Upload session not found")
+
+    # Read metadata
+    metadata_path = upload_dir / "metadata.json"
+    with open(metadata_path, "r") as f:
+        metadata = json.load(f)
+
+    # Verify all chunks received
+    chunk_files = sorted(upload_dir.glob("chunk_*"))
+    if len(chunk_files) != metadata["total_chunks"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing chunks: received {len(chunk_files)}/{metadata['total_chunks']}"
+        )
+
+    # Assemble chunks into final file
+    final_path = TEMP_UPLOAD_DIR / f"{upload_id}_{metadata['filename']}"
+    try:
+        with open(final_path, "wb") as outfile:
+            for chunk_file in chunk_files:
+                with open(chunk_file, "rb") as infile:
+                    outfile.write(infile.read())
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to assemble file: {str(e)}")
+
+    # Clean up chunks
+    import shutil
+    shutil.rmtree(upload_dir)
+
+    # Create database record
+    video = models.MatchVideo(
+        title=metadata["title"],
+        filename=metadata["filename"],
+        match_id=metadata["match_id"],
+        storage_path=str(final_path),
+        uploaded_by=metadata["user_id"]
+    )
+    db.add(video)
+    db.commit()
+    db.refresh(video)
+
+    # Process video in background
+    video_id = video.id
+    final_path_str = str(final_path)
+
+    async def process_video():
+        bg_db = SessionLocal()
+        try:
+            storage_path, thumbnail_path, duration = await video_processing.process_uploaded_video(
+                video_id, final_path_str
+            )
+            bg_video = bg_db.query(models.MatchVideo).filter(models.MatchVideo.id == video_id).first()
+            if bg_video:
+                bg_video.storage_path = storage_path
+                bg_video.thumbnail_path = thumbnail_path
+                bg_video.duration = duration
+                bg_db.commit()
+        except Exception as e:
+            print(f"Error processing video: {e}")
+        finally:
+            bg_db.close()
+
+    if background_tasks:
+        background_tasks.add_task(process_video)
+
+    return video
+
+
+@router.delete("/videos/upload/{upload_id}")
+async def cancel_chunked_upload(
+    upload_id: str,
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
+    """Cancel and clean up a chunked upload session."""
+    import shutil
+
+    upload_dir = CHUNKS_DIR / upload_id
+    if upload_dir.exists():
+        shutil.rmtree(upload_dir)
+
+    return {"message": "Upload cancelled"}
 
 
 @router.get("/videos", response_model=List[schemas.MatchVideo])
@@ -116,10 +336,10 @@ async def get_video(
 @router.get("/videos/{video_id}/stream")
 async def stream_video(
     video_id: int,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_auth)
+    request: Request,
+    db: Session = Depends(get_db)
 ):
-    """Stream video with range support."""
+    """Stream video with range request support for large files."""
     video = db.query(models.MatchVideo).filter(models.MatchVideo.id == video_id).first()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -127,20 +347,48 @@ async def stream_video(
     if not os.path.exists(video.storage_path):
         raise HTTPException(status_code=404, detail="Video file not found")
 
-    return FileResponse(
-        video.storage_path,
-        media_type="video/mp4",
-        filename=video.filename
+    file_path = video.storage_path
+    file_size = os.path.getsize(file_path)
+    range_header = request.headers.get("range")
+
+    # If no range header, return full file for small files or first chunk for large
+    if not range_header:
+        # For files under 10MB, just return the whole file
+        if file_size < 10 * 1024 * 1024:
+            return FileResponse(file_path, media_type="video/mp4", filename=video.filename)
+        # For larger files, return with accept-ranges header
+        return FileResponse(
+            file_path,
+            media_type="video/mp4",
+            filename=video.filename,
+            headers={"Accept-Ranges": "bytes", "Content-Length": str(file_size)}
+        )
+
+    # Handle range request
+    start, end = get_range_header(range_header, file_size)
+    content_length = end - start + 1
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Content-Type": "video/mp4",
+    }
+
+    return StreamingResponse(
+        stream_file_range(file_path, start, end),
+        status_code=206,
+        headers=headers,
+        media_type="video/mp4"
     )
 
 
 @router.get("/videos/{video_id}/thumbnail")
 async def get_video_thumbnail(
     video_id: int,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_auth)
+    db: Session = Depends(get_db)
 ):
-    """Get video thumbnail."""
+    """Get video thumbnail (no auth required for HTML img element compatibility)."""
     video = db.query(models.MatchVideo).filter(models.MatchVideo.id == video_id).first()
     if not video or not video.thumbnail_path:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
@@ -208,31 +456,46 @@ async def create_clip(
     db.commit()
     db.refresh(clip)
 
-    # Process clip in background
-    async def process_clip():
+    # Process clip in background (use own session)
+    clip_id = clip.id
+    video_id = video.id
+    video_storage_path = video.storage_path
+    start_time = clip_data.start_time
+    end_time = clip_data.end_time
+
+    async def process_clip_task():
+        bg_db = SessionLocal()
         try:
-            clip.status = models.VideoStatus.processing
-            db.commit()
+            bg_clip = bg_db.query(models.VideoClip).filter(models.VideoClip.id == clip_id).first()
+            if not bg_clip:
+                return
+
+            bg_clip.status = models.VideoStatus.processing
+            bg_db.commit()
 
             clip_path, thumbnail_path = await video_processing.process_clip(
-                video.id, clip.id, video.storage_path,
-                clip_data.start_time, clip_data.end_time
+                video_id, clip_id, video_storage_path,
+                start_time, end_time
             )
 
             if clip_path:
-                clip.storage_path = clip_path
-                clip.thumbnail_path = thumbnail_path
-                clip.status = models.VideoStatus.ready
+                bg_clip.storage_path = clip_path
+                bg_clip.thumbnail_path = thumbnail_path
+                bg_clip.status = models.VideoStatus.ready
             else:
-                clip.status = models.VideoStatus.failed
+                bg_clip.status = models.VideoStatus.failed
 
-            db.commit()
+            bg_db.commit()
         except Exception as e:
             print(f"Error processing clip: {e}")
-            clip.status = models.VideoStatus.failed
-            db.commit()
+            bg_clip = bg_db.query(models.VideoClip).filter(models.VideoClip.id == clip_id).first()
+            if bg_clip:
+                bg_clip.status = models.VideoStatus.failed
+                bg_db.commit()
+        finally:
+            bg_db.close()
 
-    background_tasks.add_task(process_clip)
+    background_tasks.add_task(process_clip_task)
 
     return clip
 
@@ -311,26 +574,51 @@ async def get_clip(
 @router.get("/clips/{clip_id}/stream")
 async def stream_clip(
     clip_id: int,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_auth)
+    request: Request,
+    db: Session = Depends(get_db)
 ):
-    """Stream clip."""
+    """Stream clip with range request support."""
     clip = db.query(models.VideoClip).filter(models.VideoClip.id == clip_id).first()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
     if clip.status != models.VideoStatus.ready or not clip.storage_path:
         raise HTTPException(status_code=400, detail="Clip not ready")
 
-    return FileResponse(clip.storage_path, media_type="video/mp4")
+    file_path = clip.storage_path
+    file_size = os.path.getsize(file_path)
+    range_header = request.headers.get("range")
+
+    if not range_header:
+        return FileResponse(
+            file_path,
+            media_type="video/mp4",
+            headers={"Accept-Ranges": "bytes", "Content-Length": str(file_size)}
+        )
+
+    start, end = get_range_header(range_header, file_size)
+    content_length = end - start + 1
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Content-Type": "video/mp4",
+    }
+
+    return StreamingResponse(
+        stream_file_range(file_path, start, end),
+        status_code=206,
+        headers=headers,
+        media_type="video/mp4"
+    )
 
 
 @router.get("/clips/{clip_id}/thumbnail")
 async def get_clip_thumbnail(
     clip_id: int,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_auth)
+    db: Session = Depends(get_db)
 ):
-    """Get clip thumbnail."""
+    """Get clip thumbnail (no auth required for HTML img element compatibility)."""
     clip = db.query(models.VideoClip).filter(models.VideoClip.id == clip_id).first()
     if not clip or not clip.thumbnail_path:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
@@ -628,30 +916,42 @@ async def render_highlight(
             raise HTTPException(status_code=400, detail=f"Clip {hc.clip_id} is not ready")
         clip_paths.append(clip.storage_path)
 
-    # Process in background
-    async def process_highlight():
+    # Process in background (use own session)
+    highlight_id = highlight.id
+    clip_paths_copy = clip_paths.copy()
+
+    async def process_highlight_task():
+        bg_db = SessionLocal()
         try:
-            highlight.status = models.VideoStatus.processing
-            db.commit()
+            bg_highlight = bg_db.query(models.Highlight).filter(models.Highlight.id == highlight_id).first()
+            if not bg_highlight:
+                return
+
+            bg_highlight.status = models.VideoStatus.processing
+            bg_db.commit()
 
             highlight_path, thumbnail_path = await video_processing.process_highlight(
-                highlight.id, clip_paths
+                highlight_id, clip_paths_copy
             )
 
             if highlight_path:
-                highlight.storage_path = highlight_path
-                highlight.thumbnail_path = thumbnail_path
-                highlight.status = models.VideoStatus.ready
+                bg_highlight.storage_path = highlight_path
+                bg_highlight.thumbnail_path = thumbnail_path
+                bg_highlight.status = models.VideoStatus.ready
             else:
-                highlight.status = models.VideoStatus.failed
+                bg_highlight.status = models.VideoStatus.failed
 
-            db.commit()
+            bg_db.commit()
         except Exception as e:
             print(f"Error rendering highlight: {e}")
-            highlight.status = models.VideoStatus.failed
-            db.commit()
+            bg_highlight = bg_db.query(models.Highlight).filter(models.Highlight.id == highlight_id).first()
+            if bg_highlight:
+                bg_highlight.status = models.VideoStatus.failed
+                bg_db.commit()
+        finally:
+            bg_db.close()
 
-    background_tasks.add_task(process_highlight)
+    background_tasks.add_task(process_highlight_task)
 
     return {"message": "Rendering started", "status": "processing"}
 
@@ -677,17 +977,59 @@ async def get_highlight_status(
 @router.get("/highlights/{highlight_id}/stream")
 async def stream_highlight(
     highlight_id: int,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_auth)
+    request: Request,
+    db: Session = Depends(get_db)
 ):
-    """Stream highlight."""
+    """Stream highlight with range request support."""
     highlight = db.query(models.Highlight).filter(models.Highlight.id == highlight_id).first()
     if not highlight:
         raise HTTPException(status_code=404, detail="Highlight not found")
     if highlight.status != models.VideoStatus.ready or not highlight.storage_path:
         raise HTTPException(status_code=400, detail="Highlight not ready")
 
-    return FileResponse(highlight.storage_path, media_type="video/mp4")
+    file_path = highlight.storage_path
+    file_size = os.path.getsize(file_path)
+    range_header = request.headers.get("range")
+
+    if not range_header:
+        return FileResponse(
+            file_path,
+            media_type="video/mp4",
+            headers={"Accept-Ranges": "bytes", "Content-Length": str(file_size)}
+        )
+
+    start, end = get_range_header(range_header, file_size)
+    content_length = end - start + 1
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Content-Type": "video/mp4",
+    }
+
+    return StreamingResponse(
+        stream_file_range(file_path, start, end),
+        status_code=206,
+        headers=headers,
+        media_type="video/mp4"
+    )
+
+
+@router.get("/highlights/{highlight_id}/thumbnail")
+async def get_highlight_thumbnail(
+    highlight_id: int,
+    db: Session = Depends(get_db)
+):
+    """Get highlight thumbnail (no auth required for HTML img element compatibility)."""
+    highlight = db.query(models.Highlight).filter(models.Highlight.id == highlight_id).first()
+    if not highlight or not highlight.thumbnail_path:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+
+    if not os.path.exists(highlight.thumbnail_path):
+        raise HTTPException(status_code=404, detail="Thumbnail file not found")
+
+    return FileResponse(highlight.thumbnail_path, media_type="image/jpeg")
 
 
 @router.post("/highlights/{highlight_id}/share", response_model=schemas.ShareResponse)

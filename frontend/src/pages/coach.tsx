@@ -9,11 +9,12 @@ interface Message {
 }
 
 const SUGGESTED_QUESTIONS = [
-  "What training drills would you recommend?",
-  "How can I improve my passing accuracy?",
-  "What should I focus on in the next match?",
-  "How can the team improve defensively?",
-  "What are good warm-up exercises?",
+  "How can I improve my sprint speed?",
+  "What exercises help prevent hamstring injuries?",
+  "How should I structure my gym sessions?",
+  "What's a good recovery routine after matches?",
+  "How can I build more endurance?",
+  "What nutrition tips for match day?",
 ];
 
 export default function CoachAIPage() {
@@ -84,13 +85,16 @@ export default function CoachAIPage() {
   return (
     <div className="h-[calc(100vh-8rem)] flex flex-col">
       <div className="flex justify-between items-center mb-4">
-        <h1 className="text-3xl font-bold text-gray-900">Coach AI</h1>
+        <div>
+          <h1 className="text-3xl font-bold text-blaze-text">Fitness Coach AI</h1>
+          <p className="text-sm text-blaze-text-secondary">Personal fitness & conditioning support</p>
+        </div>
         <div className="flex items-center space-x-4">
-          <label className="text-sm text-gray-600">Analyze player:</label>
+          <label className="text-sm text-blaze-text-secondary">Analyze player:</label>
           <select
             value={selectedPlayer || ''}
             onChange={(e) => setSelectedPlayer(e.target.value ? Number(e.target.value) : null)}
-            className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+            className="px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
           >
             <option value="">General advice</option>
             {players.map((p) => (
@@ -101,20 +105,21 @@ export default function CoachAIPage() {
       </div>
 
       {/* Chat Container */}
-      <div className="flex-1 bg-white rounded-xl shadow-sm flex flex-col overflow-hidden">
+      <div className="flex-1 bg-blaze-surface rounded-xl shadow-sm flex flex-col overflow-hidden">
         {/* Messages */}
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center">
-              <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
-                <Sparkles className="w-8 h-8 text-green-600" />
+              <div className="w-16 h-16 bg-blaze-green/20 rounded-full flex items-center justify-center mb-4">
+                <Sparkles className="w-8 h-8 text-blaze-green" />
               </div>
-              <h2 className="text-xl font-semibold text-gray-900 mb-2">
-                Welcome to Coach AI
+              <h2 className="text-xl font-semibold text-blaze-text mb-2">
+                Welcome to Fitness Coach AI
               </h2>
-              <p className="text-gray-500 mb-6 max-w-md">
-                Ask me anything about soccer training, tactics, or player development.
-                {selectedPlayer && ` I'll analyze ${getPlayerName(selectedPlayer)}'s stats to give personalized advice.`}
+              <p className="text-blaze-text-secondary mb-6 max-w-md">
+                Your personal fitness and conditioning assistant. Ask me about strength training,
+                injury prevention, recovery, nutrition, and physical development.
+                {selectedPlayer && ` I'll analyze ${getPlayerName(selectedPlayer)}'s fitness data to give personalized advice.`}
               </p>
 
               {/* Suggested Questions */}
@@ -123,7 +128,7 @@ export default function CoachAIPage() {
                   <button
                     key={idx}
                     onClick={() => handleSuggestedQuestion(question)}
-                    className="px-3 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm text-gray-700 transition-colors"
+                    className="px-3 py-2 bg-blaze-surface-light hover:bg-blaze-surface rounded-lg text-sm text-blaze-text-secondary transition-colors"
                   >
                     {question}
                   </button>
@@ -145,26 +150,26 @@ export default function CoachAIPage() {
                     <div
                       className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${
                         message.role === 'user'
-                          ? 'bg-green-600 ml-3'
-                          : 'bg-gray-200 mr-3'
+                          ? 'bg-blaze-blue ml-3'
+                          : 'bg-blaze-surface mr-3'
                       }`}
                     >
                       {message.role === 'user' ? (
                         <User className="w-4 h-4 text-white" />
                       ) : (
-                        <Bot className="w-4 h-4 text-gray-600" />
+                        <Bot className="w-4 h-4 text-blaze-text-secondary" />
                       )}
                     </div>
                     <div
                       className={`px-4 py-3 rounded-2xl ${
                         message.role === 'user'
-                          ? 'bg-green-600 text-white'
-                          : 'bg-gray-100 text-gray-900'
+                          ? 'bg-blaze-blue text-white'
+                          : 'bg-blaze-surface-light text-blaze-text'
                       }`}
                     >
                       <p className="whitespace-pre-wrap">{message.content}</p>
                       {message.statsContext && (
-                        <div className="mt-2 pt-2 border-t border-gray-200 text-xs text-gray-500">
+                        <div className="mt-2 pt-2 border-t border-blaze-border text-xs text-blaze-text-secondary">
                           Stats analyzed: {message.statsContext.player_name as string || 'Team'}
                         </div>
                       )}
@@ -175,10 +180,10 @@ export default function CoachAIPage() {
               {loading && (
                 <div className="flex justify-start">
                   <div className="flex">
-                    <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center mr-3">
-                      <Bot className="w-4 h-4 text-gray-600" />
+                    <div className="flex-shrink-0 w-8 h-8 rounded-full bg-blaze-surface flex items-center justify-center mr-3">
+                      <Bot className="w-4 h-4 text-blaze-text-secondary" />
                     </div>
-                    <div className="px-4 py-3 rounded-2xl bg-gray-100">
+                    <div className="px-4 py-3 rounded-2xl bg-blaze-surface-light">
                       <div className="flex space-x-2">
                         <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
                         <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
@@ -200,14 +205,14 @@ export default function CoachAIPage() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={`Ask Coach AI${selectedPlayer ? ` about ${getPlayerName(selectedPlayer)}` : ''}...`}
-              className="flex-1 px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+              placeholder={`Ask about fitness, recovery, nutrition${selectedPlayer ? ` for ${getPlayerName(selectedPlayer)}` : ''}...`}
+              className="flex-1 px-4 py-3 border border-blaze-border rounded-xl focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
               disabled={loading}
             />
             <button
               type="submit"
               disabled={!input.trim() || loading}
-              className="px-6 py-3 bg-green-600 text-white rounded-xl hover:bg-green-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+              className="px-6 py-3 bg-blaze-blue text-white rounded-xl hover:bg-blaze-blue-light transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
             >
               <Send className="w-5 h-5" />
             </button>
@@ -216,8 +221,13 @@ export default function CoachAIPage() {
       </div>
 
       {/* Info Box */}
-      <div className="mt-4 bg-yellow-50 rounded-xl p-4 text-sm text-yellow-800">
-        <strong>Tip:</strong> Select a player from the dropdown to get personalized coaching advice based on their match statistics.
+      <div className="mt-4 bg-blaze-blue/10 border border-blaze-blue/30 rounded-xl p-4 text-sm text-blaze-blue">
+        <strong>Note:</strong> This AI focuses on <span className="font-semibold">personal fitness and conditioning</span> support
+        — including strength training, injury prevention, recovery protocols, nutrition, and physical development.
+        For tactical and game strategy advice, please consult your team coach directly.
+      </div>
+      <div className="mt-2 bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4 text-sm text-yellow-300">
+        <strong>Tip:</strong> Select a player from the dropdown to get personalized fitness advice based on their physical stats and performance data.
         {!process.env.NEXT_PUBLIC_API_URL && (
           <span className="block mt-1">
             Note: Set ANTHROPIC_API_KEY in the backend for full AI responses.

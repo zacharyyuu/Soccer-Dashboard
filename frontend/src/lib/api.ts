@@ -148,7 +148,10 @@ export const adminAPI = {
 
 // Players API
 export const playersAPI = {
-  getAll: () => fetchAPI<Player[]>('/api/players'),
+  getAll: (team?: string) => {
+    const params = team ? `?team=${encodeURIComponent(team)}` : '';
+    return fetchAPI<Player[]>(`/api/players${params}`);
+  },
   getOne: (id: number) => fetchAPI<Player>(`/api/players/${id}`),
   create: (data: PlayerCreate) => fetchAPI<Player>('/api/players', {
     method: 'POST',
@@ -252,6 +255,7 @@ export interface Player {
   number: number | null;
   position: string | null;
   alternative_positions: string | null;  // Comma-separated: "CM,CDM,CAM"
+  team: string | null;  // Team: School Varsity, YPL U18, First Team
   photo_url: string | null;
   created_at: string;
 }
@@ -261,6 +265,7 @@ export interface PlayerCreate {
   number?: number;
   position?: string;
   alternative_positions?: string;
+  team?: string;
   photo_url?: string;
 }
 
@@ -677,8 +682,20 @@ export interface SharedHighlight {
   clips: SharedClip[];
 }
 
+// Chunked upload configuration
+const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB chunks
+
+export interface UploadProgress {
+  phase: 'initializing' | 'uploading' | 'processing' | 'complete' | 'error';
+  progress: number; // 0-100
+  chunksUploaded: number;
+  totalChunks: number;
+  message: string;
+}
+
 // Videos API
 export const videosAPI = {
+  // Regular upload (for small files < 50MB)
   upload: async (file: File, title: string, matchId?: number): Promise<MatchVideo> => {
     const token = getAuthToken();
     const formData = new FormData();
@@ -697,6 +714,157 @@ export const videosAPI = {
       throw new Error(error.detail);
     }
     return res.json();
+  },
+
+  // Chunked upload (for large files)
+  uploadChunked: async (
+    file: File,
+    title: string,
+    matchId: number | undefined,
+    onProgress: (progress: UploadProgress) => void
+  ): Promise<MatchVideo> => {
+    const token = getAuthToken();
+    const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
+
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+
+    // Phase 1: Initialize upload
+    onProgress({
+      phase: 'initializing',
+      progress: 0,
+      chunksUploaded: 0,
+      totalChunks,
+      message: 'Initializing upload...',
+    });
+
+    const initFormData = new FormData();
+    initFormData.append('filename', file.name);
+    initFormData.append('filesize', String(file.size));
+    initFormData.append('total_chunks', String(totalChunks));
+    initFormData.append('title', title);
+    if (matchId) initFormData.append('match_id', String(matchId));
+
+    const initRes = await fetch(`${API_BASE}/api/videos/upload/init`, {
+      method: 'POST',
+      headers,
+      body: initFormData,
+    });
+
+    if (!initRes.ok) {
+      const error = await initRes.json().catch(() => ({ detail: 'Failed to initialize upload' }));
+      throw new Error(error.detail);
+    }
+
+    const { upload_id } = await initRes.json();
+
+    // Phase 2: Upload chunks
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, file.size);
+      const chunk = file.slice(start, end);
+
+      const chunkFormData = new FormData();
+      chunkFormData.append('upload_id', upload_id);
+      chunkFormData.append('chunk_index', String(i));
+      chunkFormData.append('chunk', chunk);
+
+      const chunkRes = await fetch(`${API_BASE}/api/videos/upload/chunk`, {
+        method: 'POST',
+        headers,
+        body: chunkFormData,
+      });
+
+      if (!chunkRes.ok) {
+        // Try to cancel the upload
+        await fetch(`${API_BASE}/api/videos/upload/${upload_id}`, {
+          method: 'DELETE',
+          headers,
+        }).catch(() => {});
+
+        const error = await chunkRes.json().catch(() => ({ detail: 'Chunk upload failed' }));
+        throw new Error(error.detail);
+      }
+
+      onProgress({
+        phase: 'uploading',
+        progress: Math.round(((i + 1) / totalChunks) * 90), // 0-90% for uploading
+        chunksUploaded: i + 1,
+        totalChunks,
+        message: `Uploading... ${i + 1}/${totalChunks} chunks`,
+      });
+    }
+
+    // Phase 3: Complete upload
+    onProgress({
+      phase: 'processing',
+      progress: 95,
+      chunksUploaded: totalChunks,
+      totalChunks,
+      message: 'Assembling file...',
+    });
+
+    const completeFormData = new FormData();
+    completeFormData.append('upload_id', upload_id);
+
+    const completeRes = await fetch(`${API_BASE}/api/videos/upload/complete`, {
+      method: 'POST',
+      headers,
+      body: completeFormData,
+    });
+
+    if (!completeRes.ok) {
+      const error = await completeRes.json().catch(() => ({ detail: 'Failed to complete upload' }));
+      throw new Error(error.detail);
+    }
+
+    const video = await completeRes.json();
+
+    onProgress({
+      phase: 'complete',
+      progress: 100,
+      chunksUploaded: totalChunks,
+      totalChunks,
+      message: 'Upload complete! Processing video...',
+    });
+
+    return video;
+  },
+
+  // Smart upload - uses chunked for large files, regular for small
+  smartUpload: async (
+    file: File,
+    title: string,
+    matchId: number | undefined,
+    onProgress?: (progress: UploadProgress) => void
+  ): Promise<MatchVideo> => {
+    const CHUNK_THRESHOLD = 50 * 1024 * 1024; // 50MB
+
+    if (file.size > CHUNK_THRESHOLD) {
+      // Use chunked upload for large files
+      return videosAPI.uploadChunked(file, title, matchId, onProgress || (() => {}));
+    } else {
+      // Use regular upload for small files
+      if (onProgress) {
+        onProgress({
+          phase: 'uploading',
+          progress: 50,
+          chunksUploaded: 0,
+          totalChunks: 1,
+          message: 'Uploading...',
+        });
+      }
+      const result = await videosAPI.upload(file, title, matchId);
+      if (onProgress) {
+        onProgress({
+          phase: 'complete',
+          progress: 100,
+          chunksUploaded: 1,
+          totalChunks: 1,
+          message: 'Upload complete!',
+        });
+      }
+      return result;
+    }
   },
 
   getAll: (matchId?: number) => {
@@ -792,6 +960,8 @@ export const highlightsAPI = {
     ),
 
   getStreamUrl: (id: number) => `${API_BASE}/api/highlights/${id}/stream`,
+
+  getThumbnailUrl: (id: number) => `${API_BASE}/api/highlights/${id}/thumbnail`,
 
   share: (id: number) =>
     fetchAPI<ShareResponse>(`/api/highlights/${id}/share`, { method: 'POST' }),

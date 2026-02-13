@@ -212,24 +212,24 @@ export default function HeatMapPage() {
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-green-600"></div>
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blaze-blue"></div>
       </div>
     );
   }
 
   return (
     <div>
-      <h1 className="text-3xl font-bold text-gray-900 mb-8">Heat Map</h1>
+      <h1 className="text-3xl font-bold text-blaze-text mb-8">Heat Map</h1>
 
       {/* Controls */}
-      <div className="bg-white rounded-xl shadow-sm p-6 mb-6">
+      <div className="bg-blaze-surface rounded-xl shadow-sm p-6 mb-6">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Player</label>
+            <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Player</label>
             <select
               value={selectedPlayer || ''}
               onChange={(e) => setSelectedPlayer(e.target.value ? Number(e.target.value) : null)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+              className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
             >
               <option value="">All Players</option>
               {players.map((p) => (
@@ -238,11 +238,11 @@ export default function HeatMapPage() {
             </select>
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Match</label>
+            <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Match</label>
             <select
               value={selectedMatch || ''}
               onChange={(e) => setSelectedMatch(e.target.value ? Number(e.target.value) : null)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+              className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
             >
               <option value="">All Matches</option>
               {matches.map((m) => (
@@ -259,14 +259,14 @@ export default function HeatMapPage() {
               className={`px-4 py-2 rounded-lg transition-colors ${
                 isAddingPoints
                   ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-green-600 text-white hover:bg-green-700'
+                  : 'bg-blaze-blue text-white hover:bg-blaze-blue-light'
               } disabled:bg-gray-300 disabled:cursor-not-allowed`}
             >
               {isAddingPoints ? 'Stop Adding' : 'Add Points'}
             </button>
           </div>
           <div className="flex items-end">
-            <p className="text-sm text-gray-500">
+            <p className="text-sm text-blaze-text-secondary">
               {isAddingPoints
                 ? 'Click on the field to add position points'
                 : selectedPlayer && selectedMatch
@@ -278,7 +278,7 @@ export default function HeatMapPage() {
       </div>
 
       {/* Field Canvas */}
-      <div className="bg-white rounded-xl shadow-sm p-6">
+      <div className="bg-blaze-surface rounded-xl shadow-sm p-6">
         <div className="flex justify-center">
           <canvas
             ref={canvasRef}
@@ -289,7 +289,7 @@ export default function HeatMapPage() {
             style={{ maxWidth: '100%', height: 'auto' }}
           />
         </div>
-        <div className="mt-4 flex justify-between text-sm text-gray-500">
+        <div className="mt-4 flex justify-between text-sm text-blaze-text-secondary">
           <span>
             Total positions: {
               positions.filter(p =>
@@ -312,9 +312,9 @@ export default function HeatMapPage() {
       </div>
 
       {/* Instructions */}
-      <div className="mt-6 bg-blue-50 rounded-xl p-6">
-        <h3 className="font-semibold text-blue-900 mb-2">How to use the Heat Map</h3>
-        <ul className="text-sm text-blue-800 space-y-1">
+      <div className="mt-6 bg-blaze-blue/10 border border-blaze-blue/30 rounded-xl p-6">
+        <h3 className="font-semibold text-blaze-blue mb-2">How to use the Heat Map</h3>
+        <ul className="text-sm text-blaze-blue space-y-1">
           <li>1. Select a player and match from the dropdowns</li>
           <li>2. Click &quot;Add Points&quot; to enable point placement mode</li>
           <li>3. Click anywhere on the field to record a position</li>
