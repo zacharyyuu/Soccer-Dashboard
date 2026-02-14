@@ -243,6 +243,46 @@ def parse_standings_from_html(html: str, our_team_name: str = None) -> list:
     return standings
 
 
+def _find_best_match(options, search_text: str):
+    """Find the best matching option from a list of (element, text) pairs.
+
+    Priority: exact match > substring match > all-words match.
+    Returns the matching element or None.
+    """
+    search_lower = search_text.lower().strip()
+    substring_matches = []
+    word_matches = []
+
+    # Extract search words (strip punctuation for flexible matching)
+    search_words = [w.strip('(),.') for w in search_lower.split() if len(w.strip('(),.')) > 0]
+
+    for el, text in options:
+        text_lower = text.lower().strip()
+        if text_lower == search_lower:
+            return el  # Exact match - return immediately
+        if search_lower in text_lower:
+            substring_matches.append((el, text_lower))
+        elif text_lower in search_lower:
+            substring_matches.append((el, text_lower))
+        elif search_words:
+            # Check if ALL search words appear in the option text
+            matched_words = sum(1 for w in search_words if w in text_lower)
+            if matched_words == len(search_words):
+                word_matches.append((el, text_lower, matched_words))
+
+    # Prefer substring matches (most specific first)
+    if substring_matches:
+        substring_matches.sort(key=lambda x: len(x[1]), reverse=True)
+        return substring_matches[0][0]
+
+    # Fall back to word matches (prefer shortest option = most specific)
+    if word_matches:
+        word_matches.sort(key=lambda x: len(x[1]))
+        return word_matches[0][0]
+
+    return None
+
+
 def scrape_with_playwright_sync(url: str, dropdown_selection: str = None) -> str:
     """Use Playwright headless browser to scrape JavaScript-rendered pages (sync version).
 
@@ -271,41 +311,63 @@ def scrape_with_playwright_sync(url: str, dropdown_selection: str = None) -> str
             print("Content ready")
 
             if dropdown_selection:
+                selected = False
+
+                # --- Element UI (.el-select) dropdowns ---
                 el_selects = page.query_selector_all('.el-select')
-                for el_select in el_selects:
+                for i, el_select in enumerate(el_selects):
                     try:
                         el_select.click()
-                        page.wait_for_timeout(500)
-                        options = page.query_selector_all('.el-select-dropdown__item')
-                        for opt in options:
-                            text = opt.inner_text()
-                            if dropdown_selection.lower() in text.lower():
-                                opt.click()
-                                page.wait_for_timeout(1000)
-                                page.wait_for_load_state('networkidle')
-                                page.wait_for_timeout(1500)
-                                break
+                        page.wait_for_timeout(800)
+
+                        # Only consider VISIBLE items (from the currently open panel)
+                        all_items = page.query_selector_all('.el-select-dropdown__item')
+                        visible_options = []
+                        for item in all_items:
+                            if item.is_visible():
+                                visible_options.append((item, item.inner_text().strip()))
+
+                        print(f"  Dropdown {i}: {len(visible_options)} visible options")
+
+                        match = _find_best_match(visible_options, dropdown_selection)
+                        if match:
+                            match_text = match.inner_text().strip()
+                            print(f"  Selected: '{match_text}'")
+                            match.click()
+                            page.wait_for_timeout(1500)
+                            page.wait_for_load_state('networkidle')
+                            page.wait_for_timeout(2000)
+                            selected = True
+                            break
                         else:
+                            print(f"  No match in dropdown {i}, closing...")
                             page.click('body')
-                            page.wait_for_timeout(300)
-                            continue
-                        break
-                    except Exception:
+                            page.wait_for_timeout(500)
+                    except Exception as e:
+                        print(f"  Dropdown {i} error: {e}")
+                        page.click('body')
+                        page.wait_for_timeout(300)
                         continue
 
-                selects = page.query_selector_all('select')
-                for select in selects:
-                    try:
-                        options = select.query_selector_all('option')
-                        for opt in options:
-                            text = opt.inner_text()
-                            if dropdown_selection.lower() in text.lower():
-                                value = opt.get_attribute('value')
+                # --- Native <select> elements (fallback) ---
+                if not selected:
+                    selects = page.query_selector_all('select')
+                    for select in selects:
+                        try:
+                            options = select.query_selector_all('option')
+                            native_options = [(opt, opt.inner_text().strip()) for opt in options]
+                            match = _find_best_match(native_options, dropdown_selection)
+                            if match:
+                                value = match.get_attribute('value')
                                 select.select_option(value=value)
-                                page.wait_for_timeout(1000)
+                                page.wait_for_timeout(1500)
+                                selected = True
                                 break
-                    except Exception:
-                        continue
+                        except Exception:
+                            continue
+
+                if not selected:
+                    print(f"  WARNING: Could not find dropdown option matching '{dropdown_selection}'")
 
             html = page.content()
         finally:
