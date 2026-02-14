@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soccer-dashboard.local/schemas/unified-event.json",
+  "title": "Unified Event Schema",
+  "description": "Schema for unified soccer event data used across all data sources and visualizations",
+  "type": "object",
+  "required": [
+    "id",
+    "match_id",
+    "timestamp",
+    "period",
+    "team",
+    "event_type",
+    "x",
+    "y",
+    "source"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique identifier (UUID v4)"
+    },
+    "match_id": {
+      "type": "integer",
+      "description": "Foreign key to matches table"
+    },
+    "timestamp": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 8100,
+      "description": "Seconds from match start (max ~135 minutes)"
+    },
+    "period": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "1=1st half, 2=2nd half, 3-5=extra time/penalties"
+    },
+    "team": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Team name"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "Pass",
+        "Shot",
+        "Goal",
+        "Cross",
+        "Dribble",
+        "Carry",
+        "Ball Receipt",
+        "Tackle",
+        "Interception",
+        "Clearance",
+        "Block",
+        "Aerial Duel",
+        "Ground Duel",
+        "Pressure",
+        "Free Kick",
+        "Corner",
+        "Throw In",
+        "Penalty",
+        "Goal Kick",
+        "Dispossessed",
+        "Miscontrol",
+        "Ball Recovery",
+        "Foul Committed",
+        "Foul Won",
+        "Yellow Card",
+        "Red Card",
+        "Goalkeeper Save",
+        "Goalkeeper Punch",
+        "Goalkeeper Claim",
+        "Offside",
+        "Substitution",
+        "Injury Stoppage"
+      ],
+      "description": "Type of event"
+    },
+    "x": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 120,
+      "description": "X coordinate in StatsBomb format (0-120, left to right)"
+    },
+    "y": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 80,
+      "description": "Y coordinate in StatsBomb format (0-80, bottom to top)"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["manual", "metrica", "statsbomb", "cv", "gps", "hybrid"],
+      "description": "Data source"
+    },
+    "player_name": {
+      "type": ["string", "null"],
+      "description": "Name of player performing the action"
+    },
+    "player_id": {
+      "type": ["integer", "null"],
+      "description": "Foreign key to players table"
+    },
+    "end_x": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 120,
+      "description": "End X coordinate for passes, shots, carries"
+    },
+    "end_y": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 80,
+      "description": "End Y coordinate for passes, shots, carries"
+    },
+    "outcome": {
+      "type": ["string", "null"],
+      "enum": [
+        "Success",
+        "Failure",
+        "Blocked",
+        "Saved",
+        "Off Target",
+        "On Target",
+        "Goal",
+        "Won",
+        "Lost",
+        null
+      ],
+      "description": "Outcome of the event"
+    },
+    "body_part": {
+      "type": ["string", "null"],
+      "enum": ["Right Foot", "Left Foot", "Head", "Chest", "Other", null],
+      "description": "Body part used"
+    },
+    "sub_type": {
+      "type": ["string", "null"],
+      "description": "Event-specific sub-type (e.g., Ground Pass, Open Play)"
+    },
+    "xg": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Expected goals value (shots only)"
+    },
+    "is_progressive": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether action moves ball >10m toward goal"
+    },
+    "confidence": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "CV/AI detection confidence"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Creation timestamp"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Last update timestamp"
+    },
+    "raw_source_data": {
+      "type": ["object", "null"],
+      "description": "Original source data for debugging"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "enum": ["Pass", "Shot", "Goal", "Cross", "Carry"]
+          }
+        }
+      },
+      "then": {
+        "required": ["end_x", "end_y"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "xg": {
+            "type": "number"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "event_type": {
+            "enum": ["Shot", "Goal", "Penalty"]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "coordinate": {
+      "type": "number",
+      "description": "A coordinate value"
+    },
+    "visualization_requirements": {
+      "type": "object",
+      "description": "Required fields for each visualization type",
+      "properties": {
+        "shot_map": {
+          "required_fields": ["x", "y", "event_type", "xg", "outcome"],
+          "event_types": ["Shot", "Goal"]
+        },
+        "pass_map": {
+          "required_fields": ["x", "y", "end_x", "end_y", "event_type", "outcome"],
+          "event_types": ["Pass"]
+        },
+        "heat_map": {
+          "required_fields": ["x", "y"],
+          "event_types": "any"
+        },
+        "pass_distribution": {
+          "required_fields": ["x", "y", "event_type"],
+          "event_types": ["Pass"]
+        },
+        "defensive_map": {
+          "required_fields": ["x", "y", "event_type"],
+          "event_types": ["Tackle", "Interception", "Block"]
+        },
+        "progressive_actions": {
+          "required_fields": ["x", "y", "end_x", "end_y", "is_progressive"],
+          "event_types": ["Pass", "Carry"],
+          "filter": {
+            "is_progressive": true
+          }
+        }
+      }
+    }
+  }
+}

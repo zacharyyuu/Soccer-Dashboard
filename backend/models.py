@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Text, Enum
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Text, Enum, Boolean
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
@@ -317,3 +317,129 @@ class HighlightClip(Base):
 
     highlight = relationship("Highlight", back_populates="highlight_clips")
     clip = relationship("VideoClip", back_populates="highlight_clips")
+
+
+# =============================================================================
+# UNIFIED EVENT SCHEMA
+# =============================================================================
+
+class EventTypeEnum(enum.Enum):
+    """Unified event types"""
+    # Attacking
+    PASS = "Pass"
+    SHOT = "Shot"
+    GOAL = "Goal"
+    CROSS = "Cross"
+    DRIBBLE = "Dribble"
+    CARRY = "Carry"
+    BALL_RECEIPT = "Ball Receipt"
+    # Defensive
+    TACKLE = "Tackle"
+    INTERCEPTION = "Interception"
+    CLEARANCE = "Clearance"
+    BLOCK = "Block"
+    AERIAL_DUEL = "Aerial Duel"
+    GROUND_DUEL = "Ground Duel"
+    PRESSURE = "Pressure"
+    # Set Pieces
+    FREE_KICK = "Free Kick"
+    CORNER = "Corner"
+    THROW_IN = "Throw In"
+    PENALTY = "Penalty"
+    GOAL_KICK = "Goal Kick"
+    # Possession
+    DISPOSSESSED = "Dispossessed"
+    MISCONTROL = "Miscontrol"
+    BALL_RECOVERY = "Ball Recovery"
+    # Fouls
+    FOUL_COMMITTED = "Foul Committed"
+    FOUL_WON = "Foul Won"
+    YELLOW_CARD = "Yellow Card"
+    RED_CARD = "Red Card"
+    # Goalkeeper
+    GOALKEEPER_SAVE = "Goalkeeper Save"
+    GOALKEEPER_PUNCH = "Goalkeeper Punch"
+    GOALKEEPER_CLAIM = "Goalkeeper Claim"
+    # Other
+    OFFSIDE = "Offside"
+    SUBSTITUTION = "Substitution"
+    INJURY_STOPPAGE = "Injury Stoppage"
+
+
+class OutcomeEnum(enum.Enum):
+    """Event outcomes"""
+    SUCCESS = "Success"
+    FAILURE = "Failure"
+    BLOCKED = "Blocked"
+    SAVED = "Saved"
+    OFF_TARGET = "Off Target"
+    ON_TARGET = "On Target"
+    GOAL = "Goal"
+    WON = "Won"
+    LOST = "Lost"
+
+
+class BodyPartEnum(enum.Enum):
+    """Body parts used for events"""
+    RIGHT_FOOT = "Right Foot"
+    LEFT_FOOT = "Left Foot"
+    HEAD = "Head"
+    CHEST = "Chest"
+    OTHER = "Other"
+
+
+class DataSourceEnum(enum.Enum):
+    """Data source types"""
+    MANUAL = "manual"
+    METRICA = "metrica"
+    STATSBOMB = "statsbomb"
+    CV = "cv"
+    GPS = "gps"
+    HYBRID = "hybrid"
+
+
+class UnifiedEvent(Base):
+    """
+    Unified event model for all data sources.
+
+    Coordinate System: StatsBomb standard 120 x 80
+    - x: 0-120 (attacking left to right)
+    - y: 0-80 (bottom to top)
+    """
+    __tablename__ = "unified_events"
+
+    # Identity
+    id = Column(String(36), primary_key=True, index=True)  # UUID v4
+
+    # Required fields
+    match_id = Column(Integer, ForeignKey("matches.id"), nullable=False, index=True)
+    timestamp = Column(Float, nullable=False)  # Seconds from match start
+    period = Column(Integer, nullable=False)  # 1=1st half, 2=2nd half, 3-5=extra/penalties
+    team = Column(String(100), nullable=False, index=True)
+    event_type = Column(String(50), nullable=False, index=True)  # Using string for flexibility
+    x = Column(Float, nullable=False)  # 0-120 (StatsBomb)
+    y = Column(Float, nullable=False)  # 0-80 (StatsBomb)
+    source = Column(String(20), nullable=False, index=True)  # manual/metrica/statsbomb/cv/gps/hybrid
+
+    # Contextual fields
+    player_name = Column(String(100), nullable=True, index=True)
+    player_id = Column(Integer, ForeignKey("players.id"), nullable=True)
+
+    # Optional fields (based on event type)
+    end_x = Column(Float, nullable=True)  # For passes, shots, carries
+    end_y = Column(Float, nullable=True)
+    outcome = Column(String(20), nullable=True)  # Success/Failure/Goal/etc.
+    body_part = Column(String(20), nullable=True)  # Right Foot/Left Foot/Head/etc.
+    sub_type = Column(String(50), nullable=True)  # Event-specific sub-type
+    xg = Column(Float, nullable=True)  # Expected goals (shots only, 0-1)
+    is_progressive = Column(Boolean, default=False)  # Moves ball >10m toward goal
+    confidence = Column(Float, nullable=True)  # CV/AI confidence (0-1)
+
+    # Metadata
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    raw_source_data = Column(Text, nullable=True)  # JSON string of original data
+
+    # Relationships
+    match = relationship("Match", backref="unified_events")
+    player = relationship("Player", backref="unified_events")

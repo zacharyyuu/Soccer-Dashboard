@@ -1,14 +1,25 @@
-from fastapi import APIRouter, UploadFile, File, Depends, HTTPException
+from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, Integer, String, Float
 from typing import List, Optional
 from pydantic import BaseModel
 import csv
 import io
+import json
+import uuid
+from datetime import datetime
 
 from database import Base, get_db
 from auth import require_auth, require_role
 import models
+from unified_schema import (
+    EventType, Outcome, BodyPart, DataSource,
+    UnifiedEvent as UnifiedEventSchema,
+    UnifiedEventCreate, UnifiedEventFilter, UnifiedEventStats,
+    UnifiedEventBulkCreate, CoordinateConverter, EVENT_CATEGORIES
+)
+from validators import EventValidator, validate_for_visualization
+from adapters.legacy import LegacyAdapter
 
 # Event Model
 class Event(Base):
@@ -253,3 +264,492 @@ def delete_all_events(
     count = db.query(Event).delete()
     db.commit()
     return {"deleted": count}
+
+
+# =============================================================================
+# UNIFIED EVENT ENDPOINTS
+# =============================================================================
+
+# Pydantic schemas for unified events API
+class UnifiedEventResponse(BaseModel):
+    id: str
+    match_id: int
+    timestamp: float
+    period: int
+    team: str
+    event_type: str
+    x: float
+    y: float
+    source: str
+    player_name: Optional[str] = None
+    player_id: Optional[int] = None
+    end_x: Optional[float] = None
+    end_y: Optional[float] = None
+    outcome: Optional[str] = None
+    body_part: Optional[str] = None
+    sub_type: Optional[str] = None
+    xg: Optional[float] = None
+    is_progressive: bool = False
+    confidence: Optional[float] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class UnifiedEventCreateRequest(BaseModel):
+    match_id: int
+    timestamp: float
+    period: int
+    team: str
+    event_type: str
+    x: float
+    y: float
+    source: str
+    player_name: Optional[str] = None
+    player_id: Optional[int] = None
+    end_x: Optional[float] = None
+    end_y: Optional[float] = None
+    outcome: Optional[str] = None
+    body_part: Optional[str] = None
+    sub_type: Optional[str] = None
+    xg: Optional[float] = None
+    is_progressive: bool = False
+    confidence: Optional[float] = None
+    raw_source_data: Optional[dict] = None
+
+
+@router.get("/unified", response_model=List[UnifiedEventResponse])
+def get_unified_events(
+    match_id: Optional[int] = None,
+    team: Optional[str] = None,
+    player_name: Optional[str] = None,
+    player_id: Optional[int] = None,
+    event_type: Optional[str] = None,
+    category: Optional[str] = None,
+    source: Optional[str] = None,
+    period: Optional[int] = None,
+    outcome: Optional[str] = None,
+    is_progressive: Optional[bool] = None,
+    min_x: Optional[float] = None,
+    max_x: Optional[float] = None,
+    min_y: Optional[float] = None,
+    max_y: Optional[float] = None,
+    limit: int = Query(default=1000, le=10000),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    """
+    Get unified events with filtering.
+
+    Supports filtering by match, team, player, event type, category,
+    source, period, outcome, and coordinate ranges.
+    """
+    query = db.query(models.UnifiedEvent)
+
+    # Apply filters
+    if match_id:
+        query = query.filter(models.UnifiedEvent.match_id == match_id)
+    if team:
+        query = query.filter(models.UnifiedEvent.team == team)
+    if player_name:
+        query = query.filter(models.UnifiedEvent.player_name == player_name)
+    if player_id:
+        query = query.filter(models.UnifiedEvent.player_id == player_id)
+    if event_type:
+        query = query.filter(models.UnifiedEvent.event_type == event_type)
+    if category and category in EVENT_CATEGORIES:
+        category_types = [et.value for et in EVENT_CATEGORIES[category]]
+        query = query.filter(models.UnifiedEvent.event_type.in_(category_types))
+    if source:
+        query = query.filter(models.UnifiedEvent.source == source)
+    if period:
+        query = query.filter(models.UnifiedEvent.period == period)
+    if outcome:
+        query = query.filter(models.UnifiedEvent.outcome == outcome)
+    if is_progressive is not None:
+        query = query.filter(models.UnifiedEvent.is_progressive == is_progressive)
+    if min_x is not None:
+        query = query.filter(models.UnifiedEvent.x >= min_x)
+    if max_x is not None:
+        query = query.filter(models.UnifiedEvent.x <= max_x)
+    if min_y is not None:
+        query = query.filter(models.UnifiedEvent.y >= min_y)
+    if max_y is not None:
+        query = query.filter(models.UnifiedEvent.y <= max_y)
+
+    # Player-level access control
+    if current_user.role == models.UserRole.player and current_user.player_id:
+        linked_player = db.query(models.Player).filter(
+            models.Player.id == current_user.player_id
+        ).first()
+        if linked_player:
+            query = query.filter(models.UnifiedEvent.player_name == linked_player.name)
+
+    # Order and paginate
+    query = query.order_by(models.UnifiedEvent.timestamp)
+    query = query.offset(offset).limit(limit)
+
+    return query.all()
+
+
+@router.post("/unified", response_model=UnifiedEventResponse)
+def create_unified_event(
+    event: UnifiedEventCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin", "coach"]))
+):
+    """Create a single unified event"""
+    # Validate the event
+    event_dict = event.model_dump()
+    validation_result = EventValidator.validate_event(event_dict)
+
+    if not validation_result.is_valid:
+        errors = [f"{e.field}: {e.message}" for e in validation_result.errors]
+        raise HTTPException(status_code=400, detail={"errors": errors})
+
+    # Create the event
+    db_event = models.UnifiedEvent(
+        id=str(uuid.uuid4()),
+        match_id=event.match_id,
+        timestamp=event.timestamp,
+        period=event.period,
+        team=event.team,
+        event_type=event.event_type,
+        x=event.x,
+        y=event.y,
+        source=event.source,
+        player_name=event.player_name,
+        player_id=event.player_id,
+        end_x=event.end_x,
+        end_y=event.end_y,
+        outcome=event.outcome,
+        body_part=event.body_part,
+        sub_type=event.sub_type,
+        xg=event.xg,
+        is_progressive=event.is_progressive,
+        confidence=event.confidence,
+        raw_source_data=json.dumps(event.raw_source_data) if event.raw_source_data else None,
+    )
+
+    db.add(db_event)
+    db.commit()
+    db.refresh(db_event)
+    return db_event
+
+
+@router.post("/unified/bulk")
+def create_unified_events_bulk(
+    events: List[UnifiedEventCreateRequest],
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
+    """Bulk create unified events"""
+    created = 0
+    errors = []
+
+    for i, event in enumerate(events):
+        try:
+            event_dict = event.model_dump()
+            validation_result = EventValidator.validate_event(event_dict)
+
+            if not validation_result.is_valid:
+                error_msgs = [f"{e.field}: {e.message}" for e in validation_result.errors]
+                errors.append({"index": i, "errors": error_msgs})
+                continue
+
+            db_event = models.UnifiedEvent(
+                id=str(uuid.uuid4()),
+                match_id=event.match_id,
+                timestamp=event.timestamp,
+                period=event.period,
+                team=event.team,
+                event_type=event.event_type,
+                x=event.x,
+                y=event.y,
+                source=event.source,
+                player_name=event.player_name,
+                player_id=event.player_id,
+                end_x=event.end_x,
+                end_y=event.end_y,
+                outcome=event.outcome,
+                body_part=event.body_part,
+                sub_type=event.sub_type,
+                xg=event.xg,
+                is_progressive=event.is_progressive,
+                confidence=event.confidence,
+                raw_source_data=json.dumps(event.raw_source_data) if event.raw_source_data else None,
+            )
+            db.add(db_event)
+            created += 1
+        except Exception as e:
+            errors.append({"index": i, "errors": [str(e)]})
+
+    db.commit()
+
+    return {
+        "created": created,
+        "errors": errors,
+        "message": f"Created {created} unified events"
+    }
+
+
+@router.post("/unified/import-csv")
+async def import_unified_csv(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
+    """Import unified events from CSV file"""
+    if not file.filename.endswith('.csv'):
+        raise HTTPException(status_code=400, detail="File must be a CSV")
+
+    content = await file.read()
+    decoded = content.decode('utf-8')
+    reader = csv.DictReader(io.StringIO(decoded))
+
+    imported = 0
+    errors = []
+
+    for row_num, row in enumerate(reader, start=2):
+        try:
+            # Parse row into event
+            event_id = row.get('id') or str(uuid.uuid4())
+
+            db_event = models.UnifiedEvent(
+                id=event_id,
+                match_id=int(row.get('match_id', 0)),
+                timestamp=float(row.get('timestamp', 0)),
+                period=int(row.get('period', 1)),
+                team=row.get('team', ''),
+                event_type=row.get('event_type', ''),
+                x=float(row.get('x', 0)),
+                y=float(row.get('y', 0)),
+                source=row.get('source', 'manual'),
+                player_name=row.get('player_name') if row.get('player_name') else None,
+                player_id=int(row.get('player_id')) if row.get('player_id') else None,
+                end_x=float(row.get('end_x')) if row.get('end_x') else None,
+                end_y=float(row.get('end_y')) if row.get('end_y') else None,
+                outcome=row.get('outcome') if row.get('outcome') else None,
+                body_part=row.get('body_part') if row.get('body_part') else None,
+                sub_type=row.get('sub_type') if row.get('sub_type') else None,
+                xg=float(row.get('xg')) if row.get('xg') else None,
+                is_progressive=row.get('is_progressive', '').lower() == 'true',
+                confidence=float(row.get('confidence')) if row.get('confidence') else None,
+            )
+
+            # Validate
+            event_dict = {
+                'match_id': db_event.match_id,
+                'timestamp': db_event.timestamp,
+                'period': db_event.period,
+                'team': db_event.team,
+                'event_type': db_event.event_type,
+                'x': db_event.x,
+                'y': db_event.y,
+                'source': db_event.source,
+                'end_x': db_event.end_x,
+                'end_y': db_event.end_y,
+                'xg': db_event.xg,
+            }
+            validation_result = EventValidator.validate_event(event_dict)
+
+            if not validation_result.is_valid:
+                error_msgs = [f"{e.field}: {e.message}" for e in validation_result.errors]
+                errors.append(f"Row {row_num}: {'; '.join(error_msgs)}")
+                continue
+
+            db.add(db_event)
+            imported += 1
+
+        except Exception as e:
+            errors.append(f"Row {row_num}: {str(e)}")
+
+    db.commit()
+
+    return {
+        "imported": imported,
+        "errors": errors,
+        "message": f"Successfully imported {imported} unified events"
+    }
+
+
+@router.get("/unified/stats")
+def get_unified_event_stats(
+    match_id: Optional[int] = None,
+    team: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    """Get aggregated statistics for unified events"""
+    query = db.query(models.UnifiedEvent)
+
+    if match_id:
+        query = query.filter(models.UnifiedEvent.match_id == match_id)
+    if team:
+        query = query.filter(models.UnifiedEvent.team == team)
+
+    events = query.all()
+
+    # Aggregate stats
+    events_by_type = {}
+    events_by_team = {}
+    events_by_source = {}
+    events_by_outcome = {}
+
+    for event in events:
+        # By type
+        events_by_type[event.event_type] = events_by_type.get(event.event_type, 0) + 1
+
+        # By team
+        events_by_team[event.team] = events_by_team.get(event.team, 0) + 1
+
+        # By source
+        events_by_source[event.source] = events_by_source.get(event.source, 0) + 1
+
+        # By outcome
+        if event.outcome:
+            events_by_outcome[event.outcome] = events_by_outcome.get(event.outcome, 0) + 1
+
+    return {
+        "total_events": len(events),
+        "events_by_type": events_by_type,
+        "events_by_team": events_by_team,
+        "events_by_source": events_by_source,
+        "events_by_outcome": events_by_outcome
+    }
+
+
+@router.get("/unified/types")
+def get_unified_event_types(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    """Get all available event types and categories"""
+    return {
+        "event_types": [et.value for et in EventType],
+        "categories": {k: [et.value for et in v] for k, v in EVENT_CATEGORIES.items()},
+        "outcomes": [o.value for o in Outcome],
+        "body_parts": [bp.value for bp in BodyPart],
+        "sources": [ds.value for ds in DataSource]
+    }
+
+
+@router.post("/unified/migrate-legacy")
+def migrate_legacy_events(
+    match_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
+    """Migrate legacy events to unified format"""
+    query = db.query(Event)
+    if match_id:
+        query = query.filter(Event.match_id == match_id)
+
+    legacy_events = query.all()
+
+    migrated = 0
+    errors = []
+
+    for legacy_event in legacy_events:
+        try:
+            # Convert using legacy adapter
+            unified = LegacyAdapter.convert_event({
+                "id": legacy_event.id,
+                "match_id": legacy_event.match_id,
+                "team": legacy_event.team,
+                "player": legacy_event.player,
+                "event_type": legacy_event.event_type,
+                "mins": legacy_event.mins,
+                "secs": legacy_event.secs,
+                "x": legacy_event.x,
+                "y": legacy_event.y,
+                "x2": legacy_event.x2,
+                "y2": legacy_event.y2,
+            })
+
+            if unified:
+                db_event = models.UnifiedEvent(
+                    id=str(uuid.uuid4()),
+                    match_id=unified.match_id,
+                    timestamp=unified.timestamp,
+                    period=unified.period,
+                    team=unified.team,
+                    event_type=unified.event_type.value,
+                    x=unified.x,
+                    y=unified.y,
+                    source=unified.source.value,
+                    player_name=unified.player_name,
+                    player_id=unified.player_id,
+                    end_x=unified.end_x,
+                    end_y=unified.end_y,
+                    outcome=unified.outcome.value if unified.outcome else None,
+                    body_part=unified.body_part.value if unified.body_part else None,
+                    sub_type=unified.sub_type,
+                    xg=unified.xg,
+                    is_progressive=unified.is_progressive,
+                    confidence=unified.confidence,
+                    raw_source_data=json.dumps(unified.raw_source_data) if unified.raw_source_data else None,
+                )
+                db.add(db_event)
+                migrated += 1
+
+        except Exception as e:
+            errors.append(f"Event {legacy_event.id}: {str(e)}")
+
+    db.commit()
+
+    return {
+        "migrated": migrated,
+        "errors": errors,
+        "message": f"Migrated {migrated} events to unified format"
+    }
+
+
+@router.delete("/unified")
+def delete_all_unified_events(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
+    """Delete all unified events (for re-importing)"""
+    count = db.query(models.UnifiedEvent).delete()
+    db.commit()
+    return {"deleted": count}
+
+
+@router.get("/unified/{event_id}", response_model=UnifiedEventResponse)
+def get_unified_event(
+    event_id: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_auth)
+):
+    """Get a single unified event by ID"""
+    event = db.query(models.UnifiedEvent).filter(
+        models.UnifiedEvent.id == event_id
+    ).first()
+
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    return event
+
+
+@router.delete("/unified/{event_id}")
+def delete_unified_event(
+    event_id: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
+    """Delete a single unified event"""
+    event = db.query(models.UnifiedEvent).filter(
+        models.UnifiedEvent.id == event_id
+    ).first()
+
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    db.delete(event)
+    db.commit()
+    return {"deleted": True}

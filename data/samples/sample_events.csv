@@ -1,0 +1,16 @@
+id,match_id,timestamp,period,team,player_name,player_id,event_type,x,y,end_x,end_y,outcome,body_part,sub_type,xg,is_progressive,confidence,source
+550e8400-e29b-41d4-a716-446655440001,1,125.5,1,Home,John Smith,10,Pass,35.2,40.1,55.8,38.2,Success,Right Foot,Ground Pass,,true,0.95,manual
+550e8400-e29b-41d4-a716-446655440002,1,236.2,1,Home,James Wilson,7,Shot,92.4,41.0,120.0,40.0,Goal,Right Foot,Open Play,0.32,false,0.88,statsbomb
+550e8400-e29b-41d4-a716-446655440003,1,340.0,1,Away,Carlos Garcia,15,Tackle,45.0,60.0,,,Won,,,,,1.0,manual
+550e8400-e29b-41d4-a716-446655440004,1,512.8,1,Home,Michael Brown,4,Pass,25.5,20.0,65.2,45.5,Success,Right Foot,Long Pass,,true,0.92,metrica
+550e8400-e29b-41d4-a716-446655440005,1,678.3,1,Away,Ahmed Hassan,9,Dribble,55.0,35.0,,,Success,,Take-On,,,0.85,cv
+550e8400-e29b-41d4-a716-446655440006,1,890.5,1,Home,David Lee,11,Cross,108.0,72.0,118.0,42.0,Success,Left Foot,Open Play,,false,0.91,manual
+550e8400-e29b-41d4-a716-446655440007,1,1234.0,1,Home,Thomas Wright,6,Interception,42.0,55.0,,,,,,,,1.0,manual
+550e8400-e29b-41d4-a716-446655440008,1,2750.0,2,Away,Pedro Martinez,8,Shot,95.0,38.0,120.0,41.0,Saved,Right Foot,Open Play,0.18,false,0.94,statsbomb
+550e8400-e29b-41d4-a716-446655440009,1,2890.5,2,Home,John Smith,10,Carry,50.0,40.0,75.0,42.0,,Right Foot,,,true,0.87,metrica
+550e8400-e29b-41d4-a716-446655440010,1,3120.0,2,Away,Luis Rodriguez,3,Clearance,15.0,35.0,,,Success,Head,,,,1.0,manual
+550e8400-e29b-41d4-a716-446655440011,1,3340.5,2,Home,James Wilson,7,Shot,88.0,45.0,120.0,42.0,Off Target,Left Foot,Open Play,0.08,false,0.96,statsbomb
+550e8400-e29b-41d4-a716-446655440012,1,3560.2,2,Away,Yuki Tanaka,14,Foul Committed,60.0,50.0,,,,,,,,1.0,manual
+550e8400-e29b-41d4-a716-446655440013,1,3800.0,2,Home,Robert Chen,1,Goalkeeper Save,5.0,40.0,,,Saved,Both Hands,,,,1.0,manual
+550e8400-e29b-41d4-a716-446655440014,1,4100.5,2,Home,Michael Brown,4,Ball Recovery,55.0,30.0,,,,,,,,0.78,cv
+550e8400-e29b-41d4-a716-446655440015,1,4350.0,2,Home,David Lee,11,Corner,120.0,80.0,105.0,42.0,Success,Right Foot,Inswinging,,false,1.0,manual

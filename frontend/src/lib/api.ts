@@ -991,3 +991,245 @@ export const shareAPI = {
 
   getHighlightThumbnailUrl: (token: string) => `${API_BASE}/api/share/highlight/${token}/thumbnail`,
 };
+
+// =============================================================================
+// UNIFIED EVENT TYPES
+// =============================================================================
+
+// Event Type Enum
+export type EventType =
+  | 'Pass' | 'Shot' | 'Goal' | 'Cross' | 'Dribble' | 'Carry' | 'Ball Receipt'
+  | 'Tackle' | 'Interception' | 'Clearance' | 'Block' | 'Aerial Duel' | 'Ground Duel' | 'Pressure'
+  | 'Free Kick' | 'Corner' | 'Throw In' | 'Penalty' | 'Goal Kick'
+  | 'Dispossessed' | 'Miscontrol' | 'Ball Recovery'
+  | 'Foul Committed' | 'Foul Won' | 'Yellow Card' | 'Red Card'
+  | 'Goalkeeper Save' | 'Goalkeeper Punch' | 'Goalkeeper Claim'
+  | 'Offside' | 'Substitution' | 'Injury Stoppage';
+
+// Outcome Enum
+export type Outcome = 'Success' | 'Failure' | 'Blocked' | 'Saved' | 'Off Target' | 'On Target' | 'Goal' | 'Won' | 'Lost';
+
+// Body Part Enum
+export type BodyPart = 'Right Foot' | 'Left Foot' | 'Head' | 'Chest' | 'Other';
+
+// Data Source Enum
+export type DataSource = 'manual' | 'metrica' | 'statsbomb' | 'cv' | 'gps' | 'hybrid';
+
+// Event Categories
+export const EVENT_CATEGORIES = {
+  attacking: ['Pass', 'Shot', 'Goal', 'Cross', 'Dribble', 'Carry', 'Ball Receipt'],
+  defensive: ['Tackle', 'Interception', 'Clearance', 'Block', 'Aerial Duel', 'Ground Duel', 'Pressure'],
+  set_pieces: ['Free Kick', 'Corner', 'Throw In', 'Penalty', 'Goal Kick'],
+  possession: ['Dispossessed', 'Miscontrol', 'Ball Recovery'],
+  fouls: ['Foul Committed', 'Foul Won', 'Yellow Card', 'Red Card'],
+  goalkeeper: ['Goalkeeper Save', 'Goalkeeper Punch', 'Goalkeeper Claim'],
+  other: ['Offside', 'Substitution', 'Injury Stoppage'],
+} as const;
+
+// Unified Event Interface
+export interface UnifiedEvent {
+  id: string;
+  match_id: number;
+  timestamp: number;
+  period: number;
+  team: string;
+  event_type: EventType;
+  x: number;  // 0-120 (StatsBomb)
+  y: number;  // 0-80 (StatsBomb)
+  source: DataSource;
+  player_name?: string | null;
+  player_id?: number | null;
+  end_x?: number | null;
+  end_y?: number | null;
+  outcome?: Outcome | null;
+  body_part?: BodyPart | null;
+  sub_type?: string | null;
+  xg?: number | null;
+  is_progressive: boolean;
+  confidence?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// Create Unified Event Request
+export interface UnifiedEventCreate {
+  match_id: number;
+  timestamp: number;
+  period: number;
+  team: string;
+  event_type: EventType;
+  x: number;
+  y: number;
+  source: DataSource;
+  player_name?: string | null;
+  player_id?: number | null;
+  end_x?: number | null;
+  end_y?: number | null;
+  outcome?: Outcome | null;
+  body_part?: BodyPart | null;
+  sub_type?: string | null;
+  xg?: number | null;
+  is_progressive?: boolean;
+  confidence?: number | null;
+  raw_source_data?: Record<string, unknown> | null;
+}
+
+// Unified Event Filter
+export interface UnifiedEventFilter {
+  match_id?: number;
+  team?: string;
+  player_name?: string;
+  player_id?: number;
+  event_type?: EventType;
+  category?: keyof typeof EVENT_CATEGORIES;
+  source?: DataSource;
+  period?: number;
+  outcome?: Outcome;
+  is_progressive?: boolean;
+  min_x?: number;
+  max_x?: number;
+  min_y?: number;
+  max_y?: number;
+  limit?: number;
+  offset?: number;
+}
+
+// Unified Event Stats
+export interface UnifiedEventStats {
+  total_events: number;
+  events_by_type: Record<string, number>;
+  events_by_team: Record<string, number>;
+  events_by_source: Record<string, number>;
+  events_by_outcome: Record<string, number>;
+}
+
+// Event Types Response
+export interface EventTypesResponse {
+  event_types: EventType[];
+  categories: Record<string, EventType[]>;
+  outcomes: Outcome[];
+  body_parts: BodyPart[];
+  sources: DataSource[];
+}
+
+// =============================================================================
+// COORDINATE CONVERSION UTILITIES
+// =============================================================================
+
+/**
+ * Convert coordinates from normalized 0-100 to StatsBomb 120x80
+ */
+export function toStatsBombCoords(x: number, y: number): { x: number; y: number } {
+  return {
+    x: (x / 100) * 120,
+    y: (y / 100) * 80,
+  };
+}
+
+/**
+ * Convert coordinates from StatsBomb 120x80 to normalized 0-100
+ */
+export function fromStatsBombCoords(x: number, y: number): { x: number; y: number } {
+  return {
+    x: (x / 120) * 100,
+    y: (y / 80) * 100,
+  };
+}
+
+/**
+ * Check if an action is progressive (moves ball toward goal)
+ */
+export function isProgressiveAction(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  threshold: number = 10
+): boolean {
+  return endX - startX >= threshold;
+}
+
+// =============================================================================
+// UNIFIED EVENTS API
+// =============================================================================
+
+export const unifiedEventsAPI = {
+  getAll: (filters?: UnifiedEventFilter) => {
+    const params = new URLSearchParams();
+    if (filters?.match_id) params.append('match_id', String(filters.match_id));
+    if (filters?.team) params.append('team', filters.team);
+    if (filters?.player_name) params.append('player_name', filters.player_name);
+    if (filters?.player_id) params.append('player_id', String(filters.player_id));
+    if (filters?.event_type) params.append('event_type', filters.event_type);
+    if (filters?.category) params.append('category', filters.category);
+    if (filters?.source) params.append('source', filters.source);
+    if (filters?.period) params.append('period', String(filters.period));
+    if (filters?.outcome) params.append('outcome', filters.outcome);
+    if (filters?.is_progressive !== undefined) params.append('is_progressive', String(filters.is_progressive));
+    if (filters?.min_x !== undefined) params.append('min_x', String(filters.min_x));
+    if (filters?.max_x !== undefined) params.append('max_x', String(filters.max_x));
+    if (filters?.min_y !== undefined) params.append('min_y', String(filters.min_y));
+    if (filters?.max_y !== undefined) params.append('max_y', String(filters.max_y));
+    if (filters?.limit) params.append('limit', String(filters.limit));
+    if (filters?.offset) params.append('offset', String(filters.offset));
+    const query = params.toString();
+    return fetchAPI<UnifiedEvent[]>(`/api/events/unified${query ? `?${query}` : ''}`);
+  },
+
+  getOne: (id: string) => fetchAPI<UnifiedEvent>(`/api/events/unified/${id}`),
+
+  create: (event: UnifiedEventCreate) =>
+    fetchAPI<UnifiedEvent>('/api/events/unified', {
+      method: 'POST',
+      body: JSON.stringify(event),
+    }),
+
+  createBulk: (events: UnifiedEventCreate[]) =>
+    fetchAPI<{ created: number; errors: Array<{ index: number; errors: string[] }>; message: string }>(
+      '/api/events/unified/bulk',
+      {
+        method: 'POST',
+        body: JSON.stringify(events),
+      }
+    ),
+
+  importCSV: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const token = getAuthToken();
+    const res = await fetch(`${API_BASE}/api/events/unified/import-csv`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ detail: 'Import failed' }));
+      throw new Error(error.detail);
+    }
+    return res.json() as Promise<{ imported: number; errors: string[]; message: string }>;
+  },
+
+  getStats: (filters?: { match_id?: number; team?: string }) => {
+    const params = new URLSearchParams();
+    if (filters?.match_id) params.append('match_id', String(filters.match_id));
+    if (filters?.team) params.append('team', filters.team);
+    const query = params.toString();
+    return fetchAPI<UnifiedEventStats>(`/api/events/unified/stats${query ? `?${query}` : ''}`);
+  },
+
+  getTypes: () => fetchAPI<EventTypesResponse>('/api/events/unified/types'),
+
+  migrateLegacy: (matchId?: number) => {
+    const params = matchId ? `?match_id=${matchId}` : '';
+    return fetchAPI<{ migrated: number; errors: string[]; message: string }>(
+      `/api/events/unified/migrate-legacy${params}`,
+      { method: 'POST' }
+    );
+  },
+
+  delete: (id: string) =>
+    fetchAPI<{ deleted: boolean }>(`/api/events/unified/${id}`, { method: 'DELETE' }),
+
+  deleteAll: () =>
+    fetchAPI<{ deleted: number }>('/api/events/unified', { method: 'DELETE' }),
+};
