@@ -20,6 +20,7 @@ from unified_schema import (
 )
 from validators import EventValidator, validate_for_visualization
 from adapters.legacy import LegacyAdapter
+from adapters.cv_pipeline import CVPipelineAdapter
 
 # Event Model
 class Event(Base):
@@ -574,6 +575,213 @@ async def import_unified_csv(
         "errors": errors,
         "message": f"Successfully imported {imported} unified events"
     }
+
+
+@router.post("/unified/import")
+async def import_pipeline_data(
+    file: UploadFile = File(...),
+    source_format: str = Query(
+        default="cv_events",
+        description="Format: cv_events, cv_tracking, cv_summary, unified"
+    ),
+    match_id: Optional[int] = Query(default=None, description="Override match_id for all rows"),
+    sample_rate: int = Query(default=25, ge=1, le=100, description="For tracking: keep every Nth frame"),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role(["admin"]))
+):
+    """
+    Import data from various pipeline formats.
+
+    Supported source_format values:
+    - cv_events: CV pipeline events.csv → unified_events table
+    - cv_tracking: CV pipeline tracking.csv → positions table
+    - cv_summary: CV pipeline summary.csv → player_stats table
+    - unified: Already in unified schema format (same as /import-csv)
+    """
+    if not file.filename.endswith('.csv'):
+        raise HTTPException(status_code=400, detail="File must be a CSV")
+
+    content = await file.read()
+    decoded = content.decode('utf-8')
+
+    if source_format == "cv_events":
+        events, adapter_errors = CVPipelineAdapter.convert_events_csv(decoded, match_id)
+
+        imported = 0
+        db_errors = []
+        for event in events:
+            try:
+                db_event = models.UnifiedEvent(
+                    id=str(uuid.uuid4()),
+                    match_id=event.match_id,
+                    timestamp=event.timestamp,
+                    period=event.period,
+                    team=event.team,
+                    event_type=event.event_type.value,
+                    x=event.x,
+                    y=event.y,
+                    source=event.source.value,
+                    player_name=event.player_name,
+                    player_id=event.player_id,
+                    end_x=event.end_x,
+                    end_y=event.end_y,
+                    outcome=event.outcome.value if event.outcome else None,
+                    body_part=event.body_part.value if event.body_part else None,
+                    sub_type=event.sub_type,
+                    xg=event.xg,
+                    is_progressive=event.is_progressive,
+                    confidence=event.confidence,
+                    raw_source_data=json.dumps(event.raw_source_data) if event.raw_source_data else None,
+                )
+                db.add(db_event)
+                imported += 1
+            except Exception as e:
+                db_errors.append(str(e))
+
+        db.commit()
+        return {
+            "imported": imported,
+            "table": "unified_events",
+            "validation_errors": adapter_errors,
+            "db_errors": db_errors,
+            "message": f"Imported {imported} CV pipeline events"
+        }
+
+    elif source_format == "cv_tracking":
+        if match_id is None:
+            raise HTTPException(status_code=400, detail="match_id is required for tracking data")
+
+        positions, adapter_errors = CVPipelineAdapter.convert_tracking_csv(
+            decoded, match_id, sample_rate=sample_rate
+        )
+
+        imported = 0
+        skipped_unmapped = 0
+        db_errors = []
+        for pos in positions:
+            try:
+                # Skip positions with negative player_id (unmapped trackers)
+                if pos["player_id"] < 0:
+                    skipped_unmapped += 1
+                    continue
+                db_pos = models.Position(
+                    player_id=pos["player_id"],
+                    match_id=pos["match_id"],
+                    timestamp=pos["timestamp"],
+                    x=pos["x"],
+                    y=pos["y"],
+                )
+                db.add(db_pos)
+                imported += 1
+            except Exception as e:
+                db_errors.append(str(e))
+
+        db.commit()
+
+        message = f"Imported {imported} tracking positions (sample_rate={sample_rate})"
+        if skipped_unmapped > 0 and imported == 0:
+            message = (
+                f"No positions imported — all {skipped_unmapped} positions have unmapped tracker IDs. "
+                f"Tracker-to-player mapping is needed to link tracking data to players."
+            )
+        elif skipped_unmapped > 0:
+            message += f", skipped {skipped_unmapped} with unmapped tracker IDs"
+
+        return {
+            "imported": imported,
+            "table": "positions",
+            "total_before_filter": len(positions),
+            "validation_errors": adapter_errors,
+            "db_errors": db_errors,
+            "message": message
+        }
+
+    elif source_format == "cv_summary":
+        if match_id is None:
+            raise HTTPException(status_code=400, detail="match_id is required for summary data")
+
+        stats_list, adapter_errors = CVPipelineAdapter.convert_summary_csv(
+            decoded, match_id
+        )
+
+        imported = 0
+        db_errors = []
+        for stats in stats_list:
+            try:
+                db_stats = models.PlayerStats(**stats)
+                db.add(db_stats)
+                imported += 1
+            except Exception as e:
+                db_errors.append(str(e))
+
+        db.commit()
+
+        unmapped_count = sum(1 for e in adapter_errors if 'no player_id mapping' in e)
+        message = f"Imported {imported} player summary stats"
+        if imported == 0 and unmapped_count > 0:
+            message = (
+                f"No stats imported — {unmapped_count} players have unmapped tracker IDs. "
+                f"Players must be registered in the dashboard and mapped to tracker IDs before summary data can be imported."
+            )
+
+        return {
+            "imported": imported,
+            "table": "player_stats",
+            "validation_errors": adapter_errors,
+            "db_errors": db_errors,
+            "message": message
+        }
+
+    elif source_format == "unified":
+        # Delegate to the existing import-csv logic inline
+        reader = csv.DictReader(io.StringIO(decoded))
+        imported = 0
+        errors = []
+
+        for row_num, row in enumerate(reader, start=2):
+            try:
+                event_id = row.get('id') or str(uuid.uuid4())
+                db_event = models.UnifiedEvent(
+                    id=event_id,
+                    match_id=int(row.get('match_id', 0)),
+                    timestamp=float(row.get('timestamp', 0)),
+                    period=int(row.get('period', 1)),
+                    team=row.get('team', ''),
+                    event_type=row.get('event_type', ''),
+                    x=float(row.get('x', 0)),
+                    y=float(row.get('y', 0)),
+                    source=row.get('source', 'manual'),
+                    player_name=row.get('player_name') if row.get('player_name') else None,
+                    player_id=int(row.get('player_id')) if row.get('player_id') else None,
+                    end_x=float(row.get('end_x')) if row.get('end_x') else None,
+                    end_y=float(row.get('end_y')) if row.get('end_y') else None,
+                    outcome=row.get('outcome') if row.get('outcome') else None,
+                    body_part=row.get('body_part') if row.get('body_part') else None,
+                    sub_type=row.get('sub_type') if row.get('sub_type') else None,
+                    xg=float(row.get('xg')) if row.get('xg') else None,
+                    is_progressive=row.get('is_progressive', '').lower() == 'true',
+                    confidence=float(row.get('confidence')) if row.get('confidence') else None,
+                )
+                db.add(db_event)
+                imported += 1
+            except Exception as e:
+                errors.append(f"Row {row_num}: {str(e)}")
+
+        db.commit()
+        return {
+            "imported": imported,
+            "table": "unified_events",
+            "validation_errors": errors,
+            "db_errors": [],
+            "message": f"Imported {imported} unified events"
+        }
+
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown source_format: '{source_format}'. "
+                   f"Supported: cv_events, cv_tracking, cv_summary, unified"
+        )
 
 
 @router.get("/unified/stats")

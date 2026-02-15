@@ -1112,6 +1112,18 @@ export interface EventTypesResponse {
   sources: DataSource[];
 }
 
+// Pipeline Import Types
+export type SourceFormat = 'cv_events' | 'cv_tracking' | 'cv_summary' | 'unified';
+
+export interface ImportResult {
+  imported: number;
+  table: string;
+  validation_errors: string[];
+  db_errors: string[];
+  message: string;
+  total_before_filter?: number;  // Only for cv_tracking
+}
+
 // =============================================================================
 // COORDINATE CONVERSION UTILITIES
 // =============================================================================
@@ -1207,6 +1219,37 @@ export const unifiedEventsAPI = {
       throw new Error(error.detail);
     }
     return res.json() as Promise<{ imported: number; errors: string[]; message: string }>;
+  },
+
+  importPipelineData: async (
+    file: File,
+    sourceFormat: SourceFormat,
+    matchId?: number,
+    sampleRate?: number,
+  ): Promise<ImportResult> => {
+    const params = new URLSearchParams();
+    params.append('source_format', sourceFormat);
+    if (matchId !== undefined) params.append('match_id', String(matchId));
+    if (sampleRate !== undefined) params.append('sample_rate', String(sampleRate));
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const token = getAuthToken();
+    const res = await fetch(
+      `${API_BASE}/api/events/unified/import?${params.toString()}`,
+      {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+      }
+    );
+
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ detail: 'Import failed' }));
+      throw new Error(error.detail);
+    }
+    return res.json();
   },
 
   getStats: (filters?: { match_id?: number; team?: string }) => {

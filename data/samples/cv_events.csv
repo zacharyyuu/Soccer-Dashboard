@@ -1,0 +1,16 @@
+id,match_id,timestamp,period,team,player_name,player_id,event_type,x,y,end_x,end_y,outcome,body_part,sub_type,xg,is_progressive,confidence,source
+,1,65.2,1,FC Youth,,,"Pass",32.5,41.0,58.3,39.2,"Success",,,,,0.82,cv
+,1,67.8,1,FC Youth,,,"Pass",58.3,39.2,75.1,28.5,"Success",,,,true,0.78,cv
+,1,70.1,1,FC Youth,,,"Shot",88.5,42.0,120.0,38.0,,,,0.12,false,0.71,cv
+,1,125.4,1,FC Youth,,,"Pass",22.0,55.0,45.8,50.2,"Success",,,,true,0.85,cv
+,1,128.9,1,FC Youth,,,"Pass",45.8,50.2,62.3,44.8,"Success",,,,,0.80,cv
+,1,132.0,1,FC Youth,,,"Pass",62.3,44.8,78.9,35.1,"Success",,,,true,0.77,cv
+,1,134.5,1,FC Youth,,,"Shot",90.2,38.5,120.0,40.0,"Goal",,"Open Play",0.18,false,0.65,cv
+,1,245.0,1,Opponent,,,"Ball Recovery",55.0,40.0,,,,,,,,0.88,cv
+,1,248.3,1,Opponent,,,"Pass",55.0,40.0,38.2,52.1,"Success",,,,,0.79,cv
+,1,310.5,1,FC Youth,,,"Ball Recovery",42.0,60.0,,,,,,,,0.91,cv
+,1,315.2,1,FC Youth,,,"Pass",42.0,60.0,68.5,45.3,"Success",,,,true,0.83,cv
+,1,318.8,1,FC Youth,,,"Pass",68.5,45.3,85.2,40.1,"Success",,,,true,0.76,cv
+,1,321.0,1,FC Youth,,,"Shot",92.8,41.2,120.0,39.5,,,,0.22,false,0.68,cv
+,1,1520.0,1,Opponent,,,"Pass",30.0,20.0,55.0,35.0,"Failure",,,,,0.74,cv
+,1,2850.5,2,FC Youth,,,"Pass",35.0,40.0,60.0,42.0,"Success",,,,true,0.81,cv
