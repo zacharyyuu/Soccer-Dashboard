@@ -17,6 +17,7 @@ import {
   Calendar,
   Video,
   Film,
+  Edit3,
 } from 'lucide-react';
 
 interface NavItem {
@@ -31,6 +32,7 @@ const navigation: NavItem[] = [
   { name: 'Matches', href: '/matches', icon: Calendar, roles: ['admin', 'coach'] },
   { name: 'Team Stats', href: '/team-stats', icon: BarChart3, roles: ['admin', 'coach', 'player'] },
   { name: 'Events', href: '/events', icon: Tag, roles: ['admin', 'coach', 'player'] },
+  { name: 'Manual Tagging', href: '/events/manual-tagging', icon: Edit3, roles: ['admin', 'coach'] },
   { name: 'Personal Stats', href: '/personal-stats', icon: User, roles: ['admin', 'player'] },
   { name: 'Visuals', href: '/visuals', icon: Map, roles: ['admin', 'coach', 'player'] },
   { name: 'Videos', href: '/videos', icon: Video, roles: ['admin', 'coach', 'player'] },
@@ -120,18 +122,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {/* Navigation */}
         <nav className="flex-1 mt-4 overflow-y-auto px-3">
           {filteredNavigation.map((item) => {
-            const isActive = router.pathname === item.href;
+            const isActive = router.pathname === item.href
+              || (item.href === '/events' && router.pathname.startsWith('/events/'));
+            const isSubItem = item.href.split('/').length > 2;
             return (
               <Link
                 key={item.name}
                 href={item.href}
-                className={`flex items-center px-4 py-3 mb-1 text-sm font-medium rounded-lg transition-all duration-200 ${
+                className={`flex items-center ${isSubItem ? 'pl-8 pr-4' : 'px-4'} py-3 mb-1 text-sm font-medium rounded-lg transition-all duration-200 ${
                   isActive
                     ? 'bg-blaze-blue/20 text-blaze-blue border-l-2 border-blaze-blue shadow-glow-blue'
                     : 'text-blaze-text-secondary hover:bg-blaze-surface-light hover:text-blaze-text'
                 }`}
               >
-                <item.icon className={`w-5 h-5 mr-3 ${isActive ? 'text-blaze-blue' : ''}`} />
+                <item.icon className={`w-5 h-5 mr-3 ${isActive ? 'text-blaze-blue' : ''} ${isSubItem ? 'w-4 h-4' : ''}`} />
                 {item.name}
               </Link>
             );

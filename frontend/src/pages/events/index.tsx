@@ -1,7 +1,8 @@
 import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/router';
-import { Upload, Filter, Trash2, MapPin, Play, Video, Link as LinkIcon, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors } from 'lucide-react';
-import { matchesAPI, chatAPI, videosAPI, clipsAPI, Match, ConversationResponse, ParticipantInfo, MatchVideo } from '@/lib/api';
+import Link from 'next/link';
+import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, Edit3, AlertTriangle, FileText, Loader2, Database } from 'lucide-react';
+import { matchesAPI, chatAPI, videosAPI, clipsAPI, unifiedEventsAPI, Match, UnifiedEvent, ConversationResponse, ParticipantInfo, MatchVideo, ImportResult, SourceFormat } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
 // WhatsApp icon component
@@ -13,28 +14,37 @@ function WhatsAppIcon({ className }: { className?: string }) {
   );
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-
-function getAuthHeaders(): HeadersInit {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
-  return {
-    'Content-Type': 'application/json',
-    ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-  };
-}
 
 interface Event {
-  id: number;
-  match_id: number | null;
+  id: string;
+  match_id: number;
   team: string;
   player: string;
   event_type: string;
   mins: number;
   secs: number;
+  outcome: string | null;
   x: number;
   y: number;
   x2: number | null;
   y2: number | null;
+}
+
+function fromUnified(e: UnifiedEvent): Event {
+  return {
+    id: e.id,
+    match_id: e.match_id,
+    team: e.team,
+    player: e.player_name || 'Unknown',
+    event_type: e.event_type,
+    mins: Math.floor(e.timestamp / 60),
+    secs: Math.floor(e.timestamp % 60),
+    outcome: e.outcome || null,
+    x: e.x,
+    y: e.y,
+    x2: e.end_x ?? null,
+    y2: e.end_y ?? null,
+  };
 }
 
 export default function EventsPage() {
@@ -48,14 +58,12 @@ export default function EventsPage() {
   const [showEventTypeDropdown, setShowEventTypeDropdown] = useState(false);
   const [players, setPlayers] = useState<string[]>([]);
   const [eventTypes, setEventTypes] = useState<string[]>([]);
-  const [videoSource, setVideoSource] = useState<string>('');
-  const [showVideoInput, setShowVideoInput] = useState(false);
-  const [videoInputUrl, setVideoInputUrl] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<Event | null>(null);
+  const [showLoadModal, setShowLoadModal] = useState(false);
 
   // Multi-select state
   const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedEvents, setSelectedEvents] = useState<Set<number>>(new Set());
+  const [selectedEvents, setSelectedEvents] = useState<Set<string>>(new Set());
 
   // Share to chat state
   const [showShareModal, setShowShareModal] = useState(false);
@@ -77,8 +85,6 @@ export default function EventsPage() {
   const [clipPadding, setClipPadding] = useState({ before: 5, after: 10 });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const videoFileInputRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const eventTypeDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -102,22 +108,20 @@ export default function EventsPage() {
 
   async function fetchData() {
     try {
-      const headers = getAuthHeaders();
-      const [eventsRes, playersRes, typesRes, matchesData, videosData] = await Promise.all([
-        fetch(`${API_BASE}/api/events`, { headers }),
-        fetch(`${API_BASE}/api/events/players`, { headers }),
-        fetch(`${API_BASE}/api/events/types`, { headers }),
+      const [rawEvents, matchesData, videosData] = await Promise.all([
+        unifiedEventsAPI.getAll({ limit: 5000 }),
         matchesAPI.getAll(),
         videosAPI.getAll(),
       ]);
 
-      const eventsData = await eventsRes.json();
-      const playersData = await playersRes.json();
-      const typesData = await typesRes.json();
+      const converted = rawEvents.map(fromUnified);
+      setEvents(converted);
 
-      setEvents(Array.isArray(eventsData) ? eventsData : []);
-      setPlayers(Array.isArray(playersData) ? playersData : []);
-      setEventTypes(Array.isArray(typesData) ? typesData : []);
+      // Extract unique players and event types from the data
+      const playerSet = new Set(converted.map(e => e.player).filter(p => p !== 'Unknown'));
+      const typeSet = new Set(converted.map(e => e.event_type));
+      setPlayers(Array.from(playerSet).sort());
+      setEventTypes(Array.from(typeSet).sort());
       setMatches(matchesData);
       setVideos(videosData);
     } catch (error) {
@@ -128,24 +132,21 @@ export default function EventsPage() {
   }
 
   async function fetchEvents() {
-    const params = new URLSearchParams();
-    if (filters.team) params.append('team', filters.team);
-    if (filters.player) params.append('player', filters.player);
-    if (filters.match_id) params.append('match_id', filters.match_id);
-
     try {
-      const res = await fetch(`${API_BASE}/api/events?${params}`, { headers: getAuthHeaders() });
-      let data = await res.json();
+      const apiFilters: { team?: string; player_name?: string; match_id?: number; limit: number } = { limit: 5000 };
+      if (filters.team) apiFilters.team = filters.team;
+      if (filters.player) apiFilters.player_name = filters.player;
+      if (filters.match_id) apiFilters.match_id = Number(filters.match_id);
 
-      // Ensure data is an array
-      if (!Array.isArray(data)) data = [];
+      const rawEvents = await unifiedEventsAPI.getAll(apiFilters);
+      let converted = rawEvents.map(fromUnified);
 
       // Filter by event types client-side if any are selected
       if (filters.event_types.length > 0) {
-        data = data.filter((e: Event) => filters.event_types.includes(e.event_type));
+        converted = converted.filter(e => filters.event_types.includes(e.event_type));
       }
 
-      setEvents(data);
+      setEvents(converted);
     } catch (error) {
       console.error('Failed to fetch events:', error);
     }
@@ -165,21 +166,9 @@ export default function EventsPage() {
     if (!file) return;
 
     setUploading(true);
-    const formData = new FormData();
-    formData.append('file', file);
-
-    if (filters.match_id) {
-      formData.append('match_id', filters.match_id);
-    }
-
     try {
-      const token = localStorage.getItem('auth_token');
-      const res = await fetch(`${API_BASE}/api/events/import-csv`, {
-        method: 'POST',
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
-        body: formData,
-      });
-      const result = await res.json();
+      const matchId = filters.match_id ? Number(filters.match_id) : undefined;
+      const result = await unifiedEventsAPI.importPipelineData(file, 'unified', matchId);
       alert(`Imported ${result.imported} events`);
       fetchData();
     } catch (error) {
@@ -191,30 +180,8 @@ export default function EventsPage() {
     }
   }
 
-  function handleVideoFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    setVideoSource(url);
-  }
-
-  function handleVideoUrlSubmit() {
-    if (videoInputUrl.trim()) {
-      setVideoSource(videoInputUrl.trim());
-      setShowVideoInput(false);
-      setVideoInputUrl('');
-    }
-  }
-
   async function handleDeleteAll() {
-    if (!confirm('Delete all events? This cannot be undone.')) return;
-
-    try {
-      await fetch(`${API_BASE}/api/events`, { method: 'DELETE', headers: getAuthHeaders() });
-      fetchData();
-    } catch (error) {
-      console.error('Failed to delete:', error);
-    }
+    alert('Use the Admin page to manage unified event data.');
   }
 
   function formatTime(mins: number, secs: number) {
@@ -226,26 +193,32 @@ export default function EventsPage() {
       'Shot': 'bg-red-500/20 text-red-400',
       'Goal': 'bg-blaze-green/20 text-blaze-green',
       'Pass': 'bg-blaze-blue/20 text-blaze-blue',
+      'Carry': 'bg-blue-400/20 text-blue-400',
+      'Ball Receipt': 'bg-sky-500/20 text-sky-400',
       'Tackle': 'bg-yellow-500/20 text-yellow-400',
-      'Foul': 'bg-orange-500/20 text-orange-400',
+      'Foul Committed': 'bg-orange-500/20 text-orange-400',
+      'Foul Won': 'bg-amber-500/20 text-amber-400',
       'Cross': 'bg-purple-500/20 text-purple-400',
       'Interception': 'bg-teal-500/20 text-teal-400',
       'Dribble': 'bg-indigo-500/20 text-indigo-400',
+      'Clearance': 'bg-emerald-500/20 text-emerald-400',
+      'Block': 'bg-cyan-500/20 text-cyan-400',
+      'Ball Recovery': 'bg-lime-500/20 text-lime-400',
+      'Pressure': 'bg-violet-500/20 text-violet-400',
+      'Goalkeeper Save': 'bg-pink-500/20 text-pink-400',
+      'Miscontrol': 'bg-rose-500/20 text-rose-400',
+      'Dispossessed': 'bg-rose-500/20 text-rose-400',
+      'Ground Duel': 'bg-yellow-600/20 text-yellow-500',
     };
     return colors[eventType] || 'bg-blaze-surface-light text-blaze-text-secondary';
   }
 
   function seekToEvent(event: Event) {
     setSelectedEvent(event);
-    if (videoRef.current) {
-      const totalSeconds = event.mins * 60 + event.secs;
-      videoRef.current.currentTime = totalSeconds;
-      videoRef.current.play();
-    }
   }
 
   // Multi-select functions
-  function toggleEventSelection(eventId: number) {
+  function toggleEventSelection(eventId: string) {
     const newSelected = new Set(selectedEvents);
     if (newSelected.has(eventId)) {
       newSelected.delete(eventId);
@@ -390,7 +363,7 @@ export default function EventsPage() {
         try {
           await clipsAPI.createFromEvent({
             video_id: selectedVideoId,
-            event_id: event.id,
+            event_id: 0,  // Unified events use UUID strings; clip table expects int
             event_type: event.event_type,
             event_minute: event.mins,
             player_name: event.player,
@@ -454,7 +427,7 @@ export default function EventsPage() {
 
         await chatAPI.sendMessage(conversationId, {
           content,
-          event_id: event.id,
+          event_id: 0,  // Unified events use UUID strings; chat API expects number
           event_type: event.event_type,
           event_player: event.player,
           event_minute: event.mins,
@@ -500,13 +473,6 @@ export default function EventsPage() {
             onChange={handleFileUpload}
             className="hidden"
           />
-          <input
-            ref={videoFileInputRef}
-            type="file"
-            accept="video/*"
-            onChange={handleVideoFileUpload}
-            className="hidden"
-          />
           {events.length > 0 && !selectionMode && (
             <button
               onClick={() => setSelectionMode(true)}
@@ -516,6 +482,13 @@ export default function EventsPage() {
               Select Clips
             </button>
           )}
+          <button
+            onClick={() => setShowLoadModal(true)}
+            className="flex items-center px-4 py-2 bg-blaze-green text-white rounded-lg hover:bg-blaze-green/90"
+          >
+            <Database className="w-5 h-5 mr-2" />
+            Load Match Data
+          </button>
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
@@ -536,73 +509,18 @@ export default function EventsPage() {
         </div>
       </div>
 
-      {/* Video Player Section */}
-      <div className="bg-gray-900 rounded-xl overflow-hidden mb-6">
-        {videoSource ? (
-          <div className="relative">
-            <video
-              ref={videoRef}
-              src={videoSource}
-              controls
-              className="w-full aspect-video"
-            />
-            <button
-              onClick={() => setVideoSource('')}
-              className="absolute top-4 right-4 px-3 py-1 bg-black bg-opacity-50 text-white rounded-lg text-sm hover:bg-opacity-70"
-            >
-              Change Video
-            </button>
-          </div>
-        ) : (
-          <div className="aspect-video flex flex-col items-center justify-center text-blaze-text-muted">
-            <Video className="w-16 h-16 mb-4" />
-            <p className="text-lg mb-4">Load a match video to get started</p>
-            <div className="flex space-x-3">
-              <button
-                onClick={() => videoFileInputRef.current?.click()}
-                className="flex items-center px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light"
-              >
-                <Upload className="w-5 h-5 mr-2" />
-                Upload Video
-              </button>
-              <button
-                onClick={() => setShowVideoInput(true)}
-                className="flex items-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
-              >
-                <LinkIcon className="w-5 h-5 mr-2" />
-                Paste URL
-              </button>
-            </div>
-            {showVideoInput && (
-              <div className="mt-4 flex space-x-2">
-                <input
-                  type="url"
-                  value={videoInputUrl}
-                  onChange={(e) => setVideoInputUrl(e.target.value)}
-                  placeholder="https://example.com/video.mp4"
-                  className="px-3 py-2 rounded-lg bg-gray-800 text-white border border-gray-700 w-80"
-                  onKeyDown={(e) => e.key === 'Enter' && handleVideoUrlSubmit()}
-                />
-                <button
-                  onClick={handleVideoUrlSubmit}
-                  className="px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light"
-                >
-                  Load
-                </button>
-                <button
-                  onClick={() => {
-                    setShowVideoInput(false);
-                    setVideoInputUrl('');
-                  }}
-                  className="px-4 py-2 bg-gray-700 text-white rounded-lg hover:bg-gray-600"
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Manual Tagging Banner */}
+      <Link
+        href="/events/manual-tagging"
+        className="flex items-center gap-3 bg-blaze-blue/10 border border-blaze-blue/30 rounded-xl p-4 mb-6 hover:bg-blaze-blue/20 transition-colors"
+      >
+        <Edit3 className="w-5 h-5 text-blaze-blue flex-shrink-0" />
+        <div className="flex-1">
+          <p className="font-medium text-blaze-text">Tag events manually</p>
+          <p className="text-sm text-blaze-text-secondary">Click on an interactive pitch to tag events with video sync</p>
+        </div>
+        <span className="text-blaze-blue text-sm font-medium">Manual Tagging &rarr;</span>
+      </Link>
 
       {/* Filters */}
       <div className="bg-blaze-surface rounded-xl shadow-sm p-4 mb-6">
@@ -622,12 +540,13 @@ export default function EventsPage() {
           </select>
           <select
             value={filters.team}
-            onChange={(e) => setFilters({ ...filters, team: e.target.value })}
+            onChange={(e) => setFilters({ ...filters, team: e.target.value, player: '' })}
             className="px-3 py-2 border border-blaze-border rounded-lg text-sm"
           >
             <option value="">All Teams</option>
-            <option value="Home">Home</option>
-            <option value="Away">Away</option>
+            {Array.from(new Set(events.map(e => e.team))).sort().map(t => (
+              <option key={t} value={t}>{t}</option>
+            ))}
           </select>
           <select
             value={filters.player}
@@ -635,7 +554,10 @@ export default function EventsPage() {
             className="px-3 py-2 border border-blaze-border rounded-lg text-sm"
           >
             <option value="">All Players</option>
-            {players.map((p) => (
+            {(filters.team
+              ? Array.from(new Set(events.filter(e => e.team === filters.team).map(e => e.player).filter(p => p !== 'Unknown'))).sort()
+              : players
+            ).map((p) => (
               <option key={p} value={p}>{p}</option>
             ))}
           </select>
@@ -797,9 +719,7 @@ export default function EventsPage() {
                       <Play className={`w-4 h-4 mr-3 ${selectedEvent?.id === event.id ? 'text-blaze-green' : 'text-blaze-text-muted'}`} />
                     )}
                     <span className="font-mono text-sm w-16">{formatTime(event.mins, event.secs)}</span>
-                    <span className={`px-2 py-1 rounded text-xs font-medium mr-3 ${
-                      event.team === 'Home' ? 'bg-blaze-blue/20 text-blaze-blue' : 'bg-blaze-surface-light text-blaze-text-secondary'
-                    }`}>
+                    <span className="px-2 py-1 rounded text-xs font-medium mr-3 bg-blaze-blue/20 text-blaze-blue">
                       {event.team}
                     </span>
                     <span className="font-medium text-blaze-text flex-1">{event.player}</span>
@@ -1118,6 +1038,18 @@ export default function EventsPage() {
         </div>
       )}
 
+      {/* Load Match Data Modal */}
+      {showLoadModal && (
+        <LoadMatchDataModal
+          matches={matches}
+          onClose={() => setShowLoadModal(false)}
+          onImportComplete={() => {
+            setShowLoadModal(false);
+            fetchData();
+          }}
+        />
+      )}
+
       {/* Create Clips Modal */}
       {showCreateClipsModal && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
@@ -1262,6 +1194,431 @@ export default function EventsPage() {
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+// =============================================================================
+// LOAD MATCH DATA MODAL
+// =============================================================================
+
+const EXPECTED_HEADERS: Record<string, string[]> = {
+  events: ['match_id', 'timestamp', 'team', 'event_type', 'x', 'y', 'source'],
+  tracking: ['frame_id', 'timestamp', 'tracker_id', 'team', 'x', 'y'],
+  summary: ['match_id', 'tracker_id', 'team', 'total_distance_m'],
+};
+
+type FileSlot = {
+  file: File | null;
+  status: 'empty' | 'selected' | 'valid' | 'invalid' | 'importing' | 'done' | 'error';
+  headerError: string | null;
+  result: ImportResult | null;
+};
+
+function validateCSVHeaders(firstLine: string, expectedKeys: string[]): string | null {
+  const headers = firstLine.split(',').map(h => h.trim().toLowerCase());
+  const missing = expectedKeys.filter(key => !headers.includes(key));
+  if (missing.length > 0) {
+    return `Missing columns: ${missing.join(', ')}`;
+  }
+  return null;
+}
+
+async function readFirstLine(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = reader.result as string;
+      const firstLine = text.split('\n')[0] || '';
+      resolve(firstLine);
+    };
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsText(file.slice(0, 4096));
+  });
+}
+
+function LoadMatchDataModal({ matches, onClose, onImportComplete }: {
+  matches: Match[];
+  onClose: () => void;
+  onImportComplete: () => void;
+}) {
+  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(
+    matches.length > 0 ? matches[0].id : null
+  );
+
+  const [files, setFiles] = useState<{
+    events: FileSlot;
+    tracking: FileSlot;
+    summary: FileSlot;
+  }>({
+    events: { file: null, status: 'empty', headerError: null, result: null },
+    tracking: { file: null, status: 'empty', headerError: null, result: null },
+    summary: { file: null, status: 'empty', headerError: null, result: null },
+  });
+
+  const [importing, setImporting] = useState(false);
+  const [overallError, setOverallError] = useState<string | null>(null);
+
+  const handleFileSelect = async (slot: 'events' | 'tracking' | 'summary', file: File | null) => {
+    if (!file) {
+      setFiles(prev => ({
+        ...prev,
+        [slot]: { file: null, status: 'empty', headerError: null, result: null },
+      }));
+      return;
+    }
+
+    if (!file.name.endsWith('.csv')) {
+      setFiles(prev => ({
+        ...prev,
+        [slot]: { file, status: 'invalid', headerError: 'File must be a .csv', result: null },
+      }));
+      return;
+    }
+
+    try {
+      const firstLine = await readFirstLine(file);
+      const headerError = validateCSVHeaders(firstLine, EXPECTED_HEADERS[slot]);
+
+      setFiles(prev => ({
+        ...prev,
+        [slot]: {
+          file,
+          status: headerError ? 'invalid' : 'valid',
+          headerError,
+          result: null,
+        },
+      }));
+    } catch {
+      setFiles(prev => ({
+        ...prev,
+        [slot]: { file, status: 'invalid', headerError: 'Could not read file', result: null },
+      }));
+    }
+  };
+
+  const hasValidFiles = Object.values(files).some(f => f.status === 'valid');
+  const allDone = Object.values(files).every(f => f.status === 'done' || f.status === 'empty');
+
+  const handleImport = async () => {
+    if (!selectedMatchId) {
+      setOverallError('Please select a match first');
+      return;
+    }
+
+    setImporting(true);
+    setOverallError(null);
+
+    const importOrder: { slot: 'events' | 'tracking' | 'summary'; format: SourceFormat }[] = [
+      { slot: 'events', format: 'cv_events' },
+      { slot: 'tracking', format: 'cv_tracking' },
+      { slot: 'summary', format: 'cv_summary' },
+    ];
+
+    for (const { slot, format } of importOrder) {
+      const fileSlot = files[slot];
+      if (fileSlot.status !== 'valid' || !fileSlot.file) continue;
+
+      setFiles(prev => ({
+        ...prev,
+        [slot]: { ...prev[slot], status: 'importing' },
+      }));
+
+      try {
+        const result = await unifiedEventsAPI.importPipelineData(
+          fileSlot.file,
+          format,
+          selectedMatchId,
+        );
+
+        setFiles(prev => ({
+          ...prev,
+          [slot]: { ...prev[slot], status: 'done', result },
+        }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Import failed';
+        setFiles(prev => ({
+          ...prev,
+          [slot]: {
+            ...prev[slot],
+            status: 'error',
+            headerError: message,
+            result: null,
+          },
+        }));
+      }
+    }
+
+    setImporting(false);
+  };
+
+  const fileSlots: { key: 'events' | 'tracking' | 'summary'; label: string; description: string; sizeNote: string }[] = [
+    {
+      key: 'events',
+      label: 'Events CSV',
+      description: 'Detected match events (passes, shots, etc.)',
+      sizeNote: 'Typically < 1 MB',
+    },
+    {
+      key: 'tracking',
+      label: 'Tracking CSV',
+      description: 'Per-frame player positions from video',
+      sizeNote: 'Can be large (50-200 MB) — server will downsample',
+    },
+    {
+      key: 'summary',
+      label: 'Player Summary CSV',
+      description: 'Per-player physical stats (distance, speed, sprints)',
+      sizeNote: 'Typically < 10 KB',
+    },
+  ];
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+      <div className="bg-blaze-surface rounded-lg shadow-xl w-full max-w-lg">
+        {/* Header */}
+        <div className="flex justify-between items-center p-6 border-b border-blaze-border">
+          <div>
+            <h2 className="text-xl font-bold text-blaze-text">Load Match Data</h2>
+            <p className="text-sm text-blaze-text-secondary mt-1">
+              Import CSV files from the CV pipeline
+            </p>
+          </div>
+          <button onClick={onClose} className="text-blaze-text-secondary hover:text-blaze-text">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-6 space-y-5">
+          {/* Match selector */}
+          <div>
+            <label className="block text-sm font-medium text-blaze-text mb-1">Match</label>
+            <select
+              value={selectedMatchId || ''}
+              onChange={(e) => setSelectedMatchId(e.target.value ? Number(e.target.value) : null)}
+              className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text"
+              disabled={importing}
+            >
+              <option value="">Select a match...</option>
+              {matches.map((m) => (
+                <option key={m.id} value={m.id}>
+                  vs {m.opponent} ({new Date(m.date).toLocaleDateString()}) — {m.team}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* File inputs */}
+          {fileSlots.map(({ key, label, description, sizeNote }) => {
+            const slot = files[key];
+            return (
+              <div key={key} className="space-y-1">
+                <label className="block text-sm font-medium text-blaze-text">{label}</label>
+                <p className="text-xs text-blaze-text-muted">{description}</p>
+
+                <div className={`relative flex items-center gap-3 px-3 py-2.5 border rounded-lg transition-colors ${
+                  slot.status === 'invalid' || slot.status === 'error'
+                    ? 'border-red-400 bg-red-50/5'
+                    : slot.status === 'valid'
+                    ? 'border-green-400 bg-green-50/5'
+                    : slot.status === 'done'
+                    ? 'border-blaze-green bg-green-50/5'
+                    : slot.status === 'importing'
+                    ? 'border-blue-400 bg-blue-50/5'
+                    : 'border-blaze-border bg-blaze-surface-light'
+                }`}>
+                  {/* Icon */}
+                  {slot.status === 'empty' && <FileText className="w-4 h-4 text-blaze-text-muted flex-shrink-0" />}
+                  {slot.status === 'selected' && <FileText className="w-4 h-4 text-blaze-text flex-shrink-0" />}
+                  {slot.status === 'valid' && <Check className="w-4 h-4 text-green-500 flex-shrink-0" />}
+                  {slot.status === 'invalid' && <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />}
+                  {slot.status === 'error' && <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />}
+                  {slot.status === 'importing' && <Loader2 className="w-4 h-4 text-blue-400 animate-spin flex-shrink-0" />}
+                  {slot.status === 'done' && <Check className="w-4 h-4 text-blaze-green flex-shrink-0" />}
+
+                  {/* File info */}
+                  <div className="flex-1 min-w-0">
+                    {slot.file ? (
+                      <span className="text-sm text-blaze-text truncate block">
+                        {slot.file.name}
+                        <span className="text-blaze-text-muted ml-2">
+                          ({slot.file.size > 1024 * 1024
+                            ? `${(slot.file.size / (1024 * 1024)).toFixed(1)} MB`
+                            : `${(slot.file.size / 1024).toFixed(0)} KB`})
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-sm text-blaze-text-muted">{sizeNote}</span>
+                    )}
+                  </div>
+
+                  {/* File input */}
+                  <label className={`px-3 py-1 text-xs font-medium rounded cursor-pointer transition-colors ${
+                    importing
+                      ? 'bg-blaze-border text-blaze-text-muted cursor-not-allowed'
+                      : 'bg-blaze-surface text-blaze-text-secondary border border-blaze-border hover:bg-blaze-surface-light'
+                  }`}>
+                    {slot.file ? 'Change' : 'Choose'}
+                    <input
+                      type="file"
+                      accept=".csv"
+                      className="hidden"
+                      disabled={importing}
+                      onChange={(e) => handleFileSelect(key, e.target.files?.[0] || null)}
+                    />
+                  </label>
+                </div>
+
+                {/* Status messages */}
+                {slot.status === 'invalid' && slot.headerError && (
+                  <p className="text-xs text-red-400 mt-1">{slot.headerError}</p>
+                )}
+                {slot.status === 'error' && slot.headerError && (
+                  <p className="text-xs text-red-400 mt-1">{slot.headerError}</p>
+                )}
+                {slot.status === 'importing' && (
+                  <p className="text-xs text-blue-400 mt-1">Uploading and validating...</p>
+                )}
+                {slot.status === 'done' && slot.result && (
+                  <ImportResultDetail result={slot.result} />
+                )}
+              </div>
+            );
+          })}
+
+          {/* Overall error */}
+          {overallError && (
+            <div className="flex items-center gap-2 text-sm text-red-400">
+              <AlertTriangle className="w-4 h-4" />
+              {overallError}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex justify-end gap-3 p-6 border-t border-blaze-border">
+          <button
+            onClick={onClose}
+            className="px-4 py-2 text-sm text-blaze-text-secondary hover:text-blaze-text"
+            disabled={importing}
+          >
+            {allDone ? 'Close' : 'Cancel'}
+          </button>
+          {allDone ? (
+            <button
+              onClick={onImportComplete}
+              className="flex items-center gap-2 px-4 py-2 text-sm bg-blaze-green text-white rounded-lg hover:bg-blaze-green/90"
+            >
+              <Check className="w-4 h-4" />
+              Done — Refresh Events
+            </button>
+          ) : (
+            <button
+              onClick={handleImport}
+              disabled={!hasValidFiles || importing || !selectedMatchId}
+              className="flex items-center gap-2 px-4 py-2 text-sm bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue/90 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {importing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Importing...
+                </>
+              ) : (
+                <>
+                  <Upload className="w-4 h-4" />
+                  Import Files
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ImportResultDetail({ result }: { result: ImportResult }) {
+  const [expanded, setExpanded] = useState(false);
+
+  const totalErrors = result.validation_errors.length + result.db_errors.length;
+  const hasErrors = totalErrors > 0;
+  const imported = result.imported;
+
+  if (imported > 0 && !hasErrors) {
+    return (
+      <p className="text-xs text-blaze-green mt-1">{result.message}</p>
+    );
+  }
+
+  if (imported === 0 && hasErrors) {
+    return (
+      <div className="mt-1">
+        <p className="text-xs text-red-400">
+          No data imported — {totalErrors} validation {totalErrors === 1 ? 'error' : 'errors'}
+        </p>
+        <button
+          onClick={() => setExpanded(!expanded)}
+          className="text-xs text-blaze-text-muted hover:text-blaze-text-secondary mt-0.5 underline"
+        >
+          {expanded ? 'Hide details' : 'Show details'}
+        </button>
+        {expanded && (
+          <ErrorList
+            validationErrors={result.validation_errors}
+            dbErrors={result.db_errors}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1">
+      <p className="text-xs text-blaze-green">
+        {result.message}
+      </p>
+      {hasErrors && (
+        <>
+          <button
+            onClick={() => setExpanded(!expanded)}
+            className="text-xs text-amber-400 hover:text-amber-300 mt-0.5 underline"
+          >
+            {totalErrors} {totalErrors === 1 ? 'warning' : 'warnings'} — {expanded ? 'hide' : 'show details'}
+          </button>
+          {expanded && (
+            <ErrorList
+              validationErrors={result.validation_errors}
+              dbErrors={result.db_errors}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ErrorList({ validationErrors, dbErrors }: {
+  validationErrors: string[];
+  dbErrors: string[];
+}) {
+  const maxShow = 10;
+  const allErrors = [...validationErrors, ...dbErrors];
+  const shown = allErrors.slice(0, maxShow);
+  const remaining = allErrors.length - maxShow;
+
+  return (
+    <div className="mt-1.5 p-2 rounded bg-blaze-surface-light border border-blaze-border max-h-32 overflow-y-auto">
+      {shown.map((err, i) => (
+        <p key={i} className="text-xs text-blaze-text-muted font-mono leading-relaxed">
+          {err}
+        </p>
+      ))}
+      {remaining > 0 && (
+        <p className="text-xs text-blaze-text-muted mt-1">
+          ...and {remaining} more
+        </p>
       )}
     </div>
   );

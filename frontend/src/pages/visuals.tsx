@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { Map, Target, GitBranch, PieChart, Grid, X, Plus, Check, TrendingUp, Database, Upload, AlertTriangle, FileText, Loader2 } from 'lucide-react';
+import { Map, Target, GitBranch, PieChart, Grid, X, Plus, Check, TrendingUp, Database } from 'lucide-react';
 import {
   positionsAPI,
   playersAPI,
@@ -10,8 +10,6 @@ import {
   Match,
   UnifiedEvent,
   UnifiedEventStats,
-  ImportResult,
-  SourceFormat,
   toStatsBombCoords,
   fromStatsBombCoords,
 } from '@/lib/api';
@@ -70,7 +68,6 @@ export default function VisualsPage() {
   const [loading, setLoading] = useState(true);
   const [showPlayerDropdown, setShowPlayerDropdown] = useState(false);
   const [hoveredEvent, setHoveredEvent] = useState<UnifiedEvent | null>(null);
-  const [showLoadModal, setShowLoadModal] = useState(false);
   const playerDropdownRef = useRef<HTMLDivElement>(null);
 
   // Close dropdown when clicking outside
@@ -88,16 +85,29 @@ export default function VisualsPage() {
 
   // Get unique teams and players from unified events
   const availableTeams = [...new Set(unifiedEvents.map(e => e.team))];
-  const availablePlayers = [...new Set(unifiedEvents.map(e => e.player_name).filter(Boolean))] as string[];
+  const availablePlayers = [...new Set(
+    (selectedTeam
+      ? unifiedEvents.filter(e => e.team === selectedTeam)
+      : unifiedEvents
+    ).map(e => e.player_name).filter(Boolean)
+  )] as string[];
 
   // Filter matches by selected team
   const filteredMatches = selectedTeam
     ? matches.filter(m => m.team === selectedTeam || m.opponent === selectedTeam)
     : matches;
 
+  // Initial load: fetch reference data + events
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Refetch events when match filter changes (server-side filter avoids truncation)
+  useEffect(() => {
+    if (!loading) {
+      fetchEvents();
+    }
+  }, [selectedMatch]);
 
   async function fetchData() {
     try {
@@ -117,6 +127,22 @@ export default function VisualsPage() {
       console.error('Failed to fetch data:', error);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function fetchEvents() {
+    try {
+      const filters: { limit: number; match_id?: number } = { limit: 5000 };
+      if (selectedMatch) filters.match_id = selectedMatch;
+      const statsFilters = selectedMatch ? { match_id: selectedMatch } : undefined;
+      const [eventsData, statsData] = await Promise.all([
+        unifiedEventsAPI.getAll(filters),
+        unifiedEventsAPI.getStats(statsFilters),
+      ]);
+      setUnifiedEvents(eventsData);
+      setEventStats(statsData);
+    } catch (error) {
+      console.error('Failed to fetch events:', error);
     }
   }
 
@@ -265,6 +291,7 @@ export default function VisualsPage() {
     const density: number[][] = Array(rows).fill(null).map(() => Array(cols).fill(0));
 
     events.forEach(event => {
+      if (event.x == null || event.y == null) return;
       const { x: canvasX, y: canvasY } = toCanvas(event.x, event.y, width, height);
       const col = Math.floor(canvasX / gridSize);
       const row = Math.floor(canvasY / gridSize);
@@ -369,12 +396,13 @@ export default function VisualsPage() {
       const start = toCanvas(pass.x, pass.y, width, height);
       const end = toCanvas(pass.end_x!, pass.end_y!, width, height);
 
-      // Color by outcome
-      let color = 'rgba(59, 130, 246, 0.5)'; // default blue
-      if (pass.outcome === 'Success') {
+      // Color by outcome (null outcome = completed pass in StatsBomb data)
+      let color: string;
+      if (pass.outcome === 'Failure') {
+        color = 'rgba(239, 68, 68, 0.5)'; // red
+      } else {
+        // Success, null, or any other outcome = completed pass
         color = pass.is_progressive ? 'rgba(34, 197, 94, 0.7)' : 'rgba(59, 130, 246, 0.5)';
-      } else if (pass.outcome === 'Failure') {
-        color = 'rgba(239, 68, 68, 0.5)';
       }
 
       ctx.beginPath();
@@ -556,28 +584,7 @@ export default function VisualsPage() {
               : 'Match visualizations and analysis'}
           </p>
         </div>
-        {(isAdmin || isCoach) && (
-          <button
-            onClick={() => setShowLoadModal(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-blaze-green text-white rounded-lg hover:bg-blaze-green/90 transition-colors"
-          >
-            <Upload className="w-4 h-4" />
-            Load Match Data
-          </button>
-        )}
       </div>
-
-      {/* Load Match Data Modal */}
-      {showLoadModal && (
-        <LoadMatchDataModal
-          matches={matches}
-          onClose={() => setShowLoadModal(false)}
-          onImportComplete={() => {
-            setShowLoadModal(false);
-            fetchData();
-          }}
-        />
-      )}
 
       {/* Visual Type Tabs */}
       <div className="flex flex-wrap gap-2 mb-6">
@@ -597,7 +604,7 @@ export default function VisualsPage() {
             <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Team</label>
             <select
               value={selectedTeam}
-              onChange={(e) => setSelectedTeam(e.target.value)}
+              onChange={(e) => { setSelectedTeam(e.target.value); setSelectedPlayer(''); setSelectedPlayers([]); }}
               className="px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text min-w-[150px]"
             >
               <option value="">All Teams</option>
@@ -1016,435 +1023,3 @@ function DataSummaryBar({ events, positions, selectedMatch, hasAnyEvents }: {
   );
 }
 
-// =============================================================================
-// LOAD MATCH DATA MODAL
-// =============================================================================
-
-// Expected CSV column headers for client-side validation
-const EXPECTED_HEADERS: Record<string, string[]> = {
-  events: ['match_id', 'timestamp', 'team', 'event_type', 'x', 'y', 'source'],
-  tracking: ['frame_id', 'timestamp', 'tracker_id', 'team', 'x', 'y'],
-  summary: ['match_id', 'tracker_id', 'team', 'total_distance_m'],
-};
-
-type FileSlot = {
-  file: File | null;
-  status: 'empty' | 'selected' | 'valid' | 'invalid' | 'importing' | 'done' | 'error';
-  headerError: string | null;
-  result: ImportResult | null;
-};
-
-function validateCSVHeaders(firstLine: string, expectedKeys: string[]): string | null {
-  const headers = firstLine.split(',').map(h => h.trim().toLowerCase());
-  const missing = expectedKeys.filter(key => !headers.includes(key));
-  if (missing.length > 0) {
-    return `Missing columns: ${missing.join(', ')}`;
-  }
-  return null;
-}
-
-async function readFirstLine(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = reader.result as string;
-      const firstLine = text.split('\n')[0] || '';
-      resolve(firstLine);
-    };
-    reader.onerror = () => reject(new Error('Failed to read file'));
-    // Only read first 4KB — enough for the header line
-    reader.readAsText(file.slice(0, 4096));
-  });
-}
-
-function LoadMatchDataModal({ matches, onClose, onImportComplete }: {
-  matches: Match[];
-  onClose: () => void;
-  onImportComplete: () => void;
-}) {
-  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(
-    matches.length > 0 ? matches[0].id : null
-  );
-
-  const [files, setFiles] = useState<{
-    events: FileSlot;
-    tracking: FileSlot;
-    summary: FileSlot;
-  }>({
-    events: { file: null, status: 'empty', headerError: null, result: null },
-    tracking: { file: null, status: 'empty', headerError: null, result: null },
-    summary: { file: null, status: 'empty', headerError: null, result: null },
-  });
-
-  const [importing, setImporting] = useState(false);
-  const [overallError, setOverallError] = useState<string | null>(null);
-
-  const handleFileSelect = async (slot: 'events' | 'tracking' | 'summary', file: File | null) => {
-    if (!file) {
-      setFiles(prev => ({
-        ...prev,
-        [slot]: { file: null, status: 'empty', headerError: null, result: null },
-      }));
-      return;
-    }
-
-    // Check extension
-    if (!file.name.endsWith('.csv')) {
-      setFiles(prev => ({
-        ...prev,
-        [slot]: { file, status: 'invalid', headerError: 'File must be a .csv', result: null },
-      }));
-      return;
-    }
-
-    // Read first line and validate headers
-    try {
-      const firstLine = await readFirstLine(file);
-      const headerError = validateCSVHeaders(firstLine, EXPECTED_HEADERS[slot]);
-
-      setFiles(prev => ({
-        ...prev,
-        [slot]: {
-          file,
-          status: headerError ? 'invalid' : 'valid',
-          headerError,
-          result: null,
-        },
-      }));
-    } catch {
-      setFiles(prev => ({
-        ...prev,
-        [slot]: { file, status: 'invalid', headerError: 'Could not read file', result: null },
-      }));
-    }
-  };
-
-  const hasValidFiles = Object.values(files).some(f => f.status === 'valid');
-  const allDone = Object.values(files).every(f => f.status === 'done' || f.status === 'empty');
-
-  const handleImport = async () => {
-    if (!selectedMatchId) {
-      setOverallError('Please select a match first');
-      return;
-    }
-
-    setImporting(true);
-    setOverallError(null);
-
-    const importOrder: { slot: 'events' | 'tracking' | 'summary'; format: SourceFormat }[] = [
-      { slot: 'events', format: 'cv_events' },
-      { slot: 'tracking', format: 'cv_tracking' },
-      { slot: 'summary', format: 'cv_summary' },
-    ];
-
-    for (const { slot, format } of importOrder) {
-      const fileSlot = files[slot];
-      if (fileSlot.status !== 'valid' || !fileSlot.file) continue;
-
-      // Mark as importing
-      setFiles(prev => ({
-        ...prev,
-        [slot]: { ...prev[slot], status: 'importing' },
-      }));
-
-      try {
-        const result = await unifiedEventsAPI.importPipelineData(
-          fileSlot.file,
-          format,
-          selectedMatchId,
-        );
-
-        setFiles(prev => ({
-          ...prev,
-          [slot]: { ...prev[slot], status: 'done', result },
-        }));
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Import failed';
-        setFiles(prev => ({
-          ...prev,
-          [slot]: {
-            ...prev[slot],
-            status: 'error',
-            headerError: message,
-            result: null,
-          },
-        }));
-      }
-    }
-
-    setImporting(false);
-  };
-
-  const fileSlots: { key: 'events' | 'tracking' | 'summary'; label: string; description: string; sizeNote: string }[] = [
-    {
-      key: 'events',
-      label: 'Events CSV',
-      description: 'Detected match events (passes, shots, etc.)',
-      sizeNote: 'Typically < 1 MB',
-    },
-    {
-      key: 'tracking',
-      label: 'Tracking CSV',
-      description: 'Per-frame player positions from video',
-      sizeNote: 'Can be large (50-200 MB) — server will downsample',
-    },
-    {
-      key: 'summary',
-      label: 'Player Summary CSV',
-      description: 'Per-player physical stats (distance, speed, sprints)',
-      sizeNote: 'Typically < 10 KB',
-    },
-  ];
-
-  return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-blaze-surface rounded-lg shadow-xl w-full max-w-lg">
-        {/* Header */}
-        <div className="flex justify-between items-center p-6 border-b border-blaze-border">
-          <div>
-            <h2 className="text-xl font-bold text-blaze-text">Load Match Data</h2>
-            <p className="text-sm text-blaze-text-secondary mt-1">
-              Import CSV files from the CV pipeline
-            </p>
-          </div>
-          <button onClick={onClose} className="text-blaze-text-secondary hover:text-blaze-text">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="p-6 space-y-5">
-          {/* Match selector */}
-          <div>
-            <label className="block text-sm font-medium text-blaze-text mb-1">Match</label>
-            <select
-              value={selectedMatchId || ''}
-              onChange={(e) => setSelectedMatchId(e.target.value ? Number(e.target.value) : null)}
-              className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text"
-              disabled={importing}
-            >
-              <option value="">Select a match...</option>
-              {matches.map((m) => (
-                <option key={m.id} value={m.id}>
-                  vs {m.opponent} ({new Date(m.date).toLocaleDateString()}) — {m.team}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* File inputs */}
-          {fileSlots.map(({ key, label, description, sizeNote }) => {
-            const slot = files[key];
-            return (
-              <div key={key} className="space-y-1">
-                <label className="block text-sm font-medium text-blaze-text">{label}</label>
-                <p className="text-xs text-blaze-text-muted">{description}</p>
-
-                <div className={`relative flex items-center gap-3 px-3 py-2.5 border rounded-lg transition-colors ${
-                  slot.status === 'invalid' || slot.status === 'error'
-                    ? 'border-red-400 bg-red-50/5'
-                    : slot.status === 'valid'
-                    ? 'border-green-400 bg-green-50/5'
-                    : slot.status === 'done'
-                    ? 'border-blaze-green bg-green-50/5'
-                    : slot.status === 'importing'
-                    ? 'border-blue-400 bg-blue-50/5'
-                    : 'border-blaze-border bg-blaze-surface-light'
-                }`}>
-                  {/* Icon */}
-                  {slot.status === 'empty' && <FileText className="w-4 h-4 text-blaze-text-muted flex-shrink-0" />}
-                  {slot.status === 'selected' && <FileText className="w-4 h-4 text-blaze-text flex-shrink-0" />}
-                  {slot.status === 'valid' && <Check className="w-4 h-4 text-green-500 flex-shrink-0" />}
-                  {slot.status === 'invalid' && <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />}
-                  {slot.status === 'error' && <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />}
-                  {slot.status === 'importing' && <Loader2 className="w-4 h-4 text-blue-400 animate-spin flex-shrink-0" />}
-                  {slot.status === 'done' && <Check className="w-4 h-4 text-blaze-green flex-shrink-0" />}
-
-                  {/* File info */}
-                  <div className="flex-1 min-w-0">
-                    {slot.file ? (
-                      <span className="text-sm text-blaze-text truncate block">
-                        {slot.file.name}
-                        <span className="text-blaze-text-muted ml-2">
-                          ({slot.file.size > 1024 * 1024
-                            ? `${(slot.file.size / (1024 * 1024)).toFixed(1)} MB`
-                            : `${(slot.file.size / 1024).toFixed(0)} KB`})
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="text-sm text-blaze-text-muted">{sizeNote}</span>
-                    )}
-                  </div>
-
-                  {/* File input */}
-                  <label className={`px-3 py-1 text-xs font-medium rounded cursor-pointer transition-colors ${
-                    importing
-                      ? 'bg-blaze-border text-blaze-text-muted cursor-not-allowed'
-                      : 'bg-blaze-surface text-blaze-text-secondary border border-blaze-border hover:bg-blaze-surface-light'
-                  }`}>
-                    {slot.file ? 'Change' : 'Choose'}
-                    <input
-                      type="file"
-                      accept=".csv"
-                      className="hidden"
-                      disabled={importing}
-                      onChange={(e) => handleFileSelect(key, e.target.files?.[0] || null)}
-                    />
-                  </label>
-                </div>
-
-                {/* Status messages */}
-                {slot.status === 'invalid' && slot.headerError && (
-                  <p className="text-xs text-red-400 mt-1">{slot.headerError}</p>
-                )}
-                {slot.status === 'error' && slot.headerError && (
-                  <p className="text-xs text-red-400 mt-1">{slot.headerError}</p>
-                )}
-                {slot.status === 'importing' && (
-                  <p className="text-xs text-blue-400 mt-1">Uploading and validating...</p>
-                )}
-                {slot.status === 'done' && slot.result && (
-                  <ImportResultDetail result={slot.result} />
-                )}
-              </div>
-            );
-          })}
-
-          {/* Overall error */}
-          {overallError && (
-            <div className="flex items-center gap-2 text-sm text-red-400">
-              <AlertTriangle className="w-4 h-4" />
-              {overallError}
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="flex justify-end gap-3 p-6 border-t border-blaze-border">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm text-blaze-text-secondary hover:text-blaze-text"
-            disabled={importing}
-          >
-            {allDone ? 'Close' : 'Cancel'}
-          </button>
-          {allDone ? (
-            <button
-              onClick={onImportComplete}
-              className="flex items-center gap-2 px-4 py-2 text-sm bg-blaze-green text-white rounded-lg hover:bg-blaze-green/90"
-            >
-              <Check className="w-4 h-4" />
-              Done — Refresh Visuals
-            </button>
-          ) : (
-            <button
-              onClick={handleImport}
-              disabled={!hasValidFiles || importing || !selectedMatchId}
-              className="flex items-center gap-2 px-4 py-2 text-sm bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue/90 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {importing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Importing...
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4" />
-                  Import Files
-                </>
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ImportResultDetail({ result }: { result: ImportResult }) {
-  const [expanded, setExpanded] = useState(false);
-
-  const totalErrors = result.validation_errors.length + result.db_errors.length;
-  const hasErrors = totalErrors > 0;
-  const imported = result.imported;
-
-  // Successful import with no errors
-  if (imported > 0 && !hasErrors) {
-    return (
-      <p className="text-xs text-blaze-green mt-1">{result.message}</p>
-    );
-  }
-
-  // Nothing imported
-  if (imported === 0 && hasErrors) {
-    return (
-      <div className="mt-1">
-        <p className="text-xs text-red-400">
-          No data imported — {totalErrors} validation {totalErrors === 1 ? 'error' : 'errors'}
-        </p>
-        <button
-          onClick={() => setExpanded(!expanded)}
-          className="text-xs text-blaze-text-muted hover:text-blaze-text-secondary mt-0.5 underline"
-        >
-          {expanded ? 'Hide details' : 'Show details'}
-        </button>
-        {expanded && (
-          <ErrorList
-            validationErrors={result.validation_errors}
-            dbErrors={result.db_errors}
-          />
-        )}
-      </div>
-    );
-  }
-
-  // Partial success (some imported, some errors)
-  return (
-    <div className="mt-1">
-      <p className="text-xs text-blaze-green">
-        {result.message}
-      </p>
-      {hasErrors && (
-        <>
-          <button
-            onClick={() => setExpanded(!expanded)}
-            className="text-xs text-amber-400 hover:text-amber-300 mt-0.5 underline"
-          >
-            {totalErrors} {totalErrors === 1 ? 'warning' : 'warnings'} — {expanded ? 'hide' : 'show details'}
-          </button>
-          {expanded && (
-            <ErrorList
-              validationErrors={result.validation_errors}
-              dbErrors={result.db_errors}
-            />
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
-function ErrorList({ validationErrors, dbErrors }: {
-  validationErrors: string[];
-  dbErrors: string[];
-}) {
-  const maxShow = 10;
-  const allErrors = [...validationErrors, ...dbErrors];
-  const shown = allErrors.slice(0, maxShow);
-  const remaining = allErrors.length - maxShow;
-
-  return (
-    <div className="mt-1.5 p-2 rounded bg-blaze-surface-light border border-blaze-border max-h-32 overflow-y-auto">
-      {shown.map((err, i) => (
-        <p key={i} className="text-xs text-blaze-text-muted font-mono leading-relaxed">
-          {err}
-        </p>
-      ))}
-      {remaining > 0 && (
-        <p className="text-xs text-blaze-text-muted mt-1">
-          ...and {remaining} more
-        </p>
-      )}
-    </div>
-  );
-}

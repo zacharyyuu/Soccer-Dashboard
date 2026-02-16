@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Check, Square, CheckSquare, ChevronLeft, ChevronRight } from 'lucide-react';
-import { matchesAPI, statsAPI, leagueAPI, authAPI, Match, PlayerStats, LeagueTable, Team } from '@/lib/api';
+import { matchesAPI, statsAPI, playersAPI, leagueAPI, authAPI, Match, PlayerStats, Player, LeagueTable, Team } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
-const ALL_TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
 type HalfView = 'total' | 'first' | 'second';
 
 export default function TeamStatsPage() {
   const { isAdmin, isPlayer } = useAuth();
   const [matches, setMatches] = useState<Match[]>([]);
   const [allStats, setAllStats] = useState<PlayerStats[]>([]);
+  const [players, setPlayers] = useState<Player[]>([]);
   const [userTeams, setUserTeams] = useState<Team[]>([]);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
   const [selectedMatchIds, setSelectedMatchIds] = useState<Set<number>>(new Set());
@@ -20,10 +20,12 @@ export default function TeamStatsPage() {
   // League table state (view-only, management is in Admin page)
   const [leagueTables, setLeagueTables] = useState<LeagueTable[]>([]);
 
+  // Derive team names dynamically from loaded matches
+  const matchTeams = Array.from(new Set(matches.map(m => m.team).filter(Boolean)));
+
   // Compute available teams based on role
-  // Players can see all teams they might play for
   const availableTeams = isAdmin || isPlayer
-    ? ['All Teams', ...ALL_TEAMS]
+    ? ['All Teams', ...matchTeams]
     : userTeams.length > 0
       ? userTeams.map(t => t.name)
       : [];
@@ -59,12 +61,14 @@ export default function TeamStatsPage() {
   useEffect(() => {
     async function fetchData() {
       try {
-        const [matchData, statsData] = await Promise.all([
+        const [matchData, statsData, playersData] = await Promise.all([
           matchesAPI.getAll(),
           statsAPI.getAll(),
+          playersAPI.getAll(),
         ]);
         setMatches(matchData);
         setAllStats(statsData);
+        setPlayers(playersData);
         // Default to only the last (most recent) match selected
         if (matchData.length > 0) {
           setSelectedMatchIds(new Set([matchData[0].id]));
@@ -135,42 +139,82 @@ export default function TeamStatsPage() {
     return '2nd Half';
   }
 
-  // Calculate our team totals from selected matches
+  // Build a player_id → team lookup
+  const playerTeamMap = new Map<number, string>();
+  players.forEach(p => {
+    if (p.team) playerTeamMap.set(p.id, p.team);
+  });
+
+  // Split stats into "our team" vs "opponent" based on player team matching match team
+  const ourStats: PlayerStats[] = [];
+  const oppStats: PlayerStats[] = [];
+  selectedStats.forEach(s => {
+    const playerTeam = playerTeamMap.get(s.player_id);
+    const match = matches.find(m => m.id === s.match_id);
+    if (!match) return;
+    // Player belongs to "our team" if their team matches the match team,
+    // or if they have no team set (pre-StatsBomb data only tracked our players)
+    if (!playerTeam || playerTeam === match.team) {
+      ourStats.push(s);
+    } else {
+      oppStats.push(s);
+    }
+  });
+
+  // Helper to aggregate stats from a set
+  function sumStats(stats: PlayerStats[]) {
+    return {
+      goals: stats.reduce((sum, s) => sum + s.goals, 0),
+      assists: stats.reduce((sum, s) => sum + s.assists, 0),
+      shots: stats.reduce((sum, s) => sum + (s.shots || 0), 0),
+      shotsOnTarget: stats.reduce((sum, s) => sum + (s.shots_on_target || 0), 0),
+      xg: stats.reduce((sum, s) => sum + (s.xg || 0), 0),
+      passesCompleted: stats.reduce((sum, s) => sum + s.passes_completed, 0),
+      passesAttempted: stats.reduce((sum, s) => sum + s.passes_attempted, 0),
+      longPassesCompleted: stats.reduce((sum, s) => sum + (s.long_passes_completed || 0), 0),
+      longPassesAttempted: stats.reduce((sum, s) => sum + (s.long_passes_attempted || 0), 0),
+      crossesCompleted: stats.reduce((sum, s) => sum + (s.crosses_completed || 0), 0),
+      crossesAttempted: stats.reduce((sum, s) => sum + (s.crosses_attempted || 0), 0),
+      passesFinalThirdCompleted: stats.reduce((sum, s) => sum + (s.passes_final_third_completed || 0), 0),
+      passesFinalThirdAttempted: stats.reduce((sum, s) => sum + (s.passes_final_third_attempted || 0), 0),
+      dribblesCompleted: stats.reduce((sum, s) => sum + (s.dribbles_completed || 0), 0),
+      dribblesAttempted: stats.reduce((sum, s) => sum + (s.dribbles_attempted || 0), 0),
+      duelsWon: stats.reduce((sum, s) => sum + (s.duels_won || 0), 0),
+      duelsTotal: stats.reduce((sum, s) => sum + (s.duels_total || 0), 0),
+      interceptions: stats.reduce((sum, s) => sum + (s.interceptions || 0), 0),
+      clearances: stats.reduce((sum, s) => sum + (s.clearances || 0), 0),
+      tackles: stats.reduce((sum, s) => sum + s.tackles, 0),
+      tacklesWon: stats.reduce((sum, s) => sum + (s.tackles_won || 0), 0),
+      fouls: stats.reduce((sum, s) => sum + (s.fouls || 0), 0),
+      foulsSuffered: stats.reduce((sum, s) => sum + (s.fouls_suffered || 0), 0),
+      yellowCards: stats.reduce((sum, s) => sum + (s.yellow_cards || 0), 0),
+      redCards: stats.reduce((sum, s) => sum + (s.red_cards || 0), 0),
+    };
+  }
+
+  const ours = sumStats(ourStats);
+  const theirs = sumStats(oppStats);
+
+  // Use match scores for goals (more reliable than summing from stats)
   const ourGoals = selectedMatches.reduce((sum, m) => sum + m.home_score, 0);
-  const ourTotalShots = selectedStats.reduce((sum, s) => sum + s.shots, 0);
-  const ourShotsOnTarget = selectedStats.reduce((sum, s) => sum + s.shots_on_target, 0);
-  const ourTotalPasses = selectedStats.reduce((sum, s) => sum + s.passes_attempted, 0);
-  const ourPassesCompleted = selectedStats.reduce((sum, s) => sum + s.passes_completed, 0);
-  const ourPassAccuracy = ourTotalPasses > 0 ? Math.round((ourPassesCompleted / ourTotalPasses) * 100) : 0;
-  const ourAssists = selectedStats.reduce((sum, s) => sum + s.assists, 0);
-
-  const ourPossession = ourPassAccuracy > 0 ? Math.min(65, Math.max(35, ourPassAccuracy - 20)) : 50;
-
-  const ourSaves = 0;
-  const ourOffsides = 0;
-  const ourFouls = 0;
-
   const oppGoals = selectedMatches.reduce((sum, m) => sum + m.away_score, 0);
+
+  // Possession estimate from pass volume
+  const totalPasses = ours.passesAttempted + theirs.passesAttempted;
+  const ourPossession = totalPasses > 0 ? Math.round((ours.passesAttempted / totalPasses) * 100) : 50;
   const oppPossession = 100 - ourPossession;
 
-  const oppAssists = 0;
-  const oppTotalShots = 0;
-  const oppShotsOnTarget = 0;
-  const oppSaves = 0;
-  const oppOffsides = 0;
-  const oppTotalPasses = 0;
-  const oppFouls = 0;
+  const ourShotsOffTarget = ours.shots - ours.shotsOnTarget;
+  const oppShotsOffTarget = theirs.shots - theirs.shotsOnTarget;
 
   const metrics = [
     { label: 'Goals', ours: ourGoals, theirs: oppGoals },
-    { label: 'Assists', ours: ourAssists, theirs: oppAssists },
     { label: 'Possession %', ours: `${ourPossession}%`, theirs: `${oppPossession}%` },
-    { label: 'Total Shots', ours: ourTotalShots, theirs: oppTotalShots },
-    { label: 'Shots on Target', ours: ourShotsOnTarget, theirs: oppShotsOnTarget },
-    { label: 'Saves', ours: ourSaves, theirs: oppSaves },
-    { label: 'Offsides', ours: ourOffsides, theirs: oppOffsides },
-    { label: 'Total Passes', ours: ourTotalPasses, theirs: oppTotalPasses },
-    { label: 'Fouls', ours: ourFouls, theirs: oppFouls },
+    { label: 'Total Shots', ours: ours.shots, theirs: theirs.shots },
+    { label: 'Shots on Target', ours: ours.shotsOnTarget, theirs: theirs.shotsOnTarget },
+    { label: 'Shots off Target', ours: ourShotsOffTarget, theirs: oppShotsOffTarget },
+    { label: 'Total Passes', ours: ours.passesAttempted, theirs: theirs.passesAttempted },
+    { label: 'Fouls', ours: ours.fouls, theirs: theirs.fouls },
   ];
 
   function toggleMatch(matchId: number) {
@@ -244,6 +288,37 @@ export default function TeamStatsPage() {
           )}
         </select>
       </div>
+
+      {/* Half View Selector - above grid */}
+      {selectedMatchIds.size > 0 && (
+        <div className="flex items-center justify-center mb-4">
+          <div className="flex items-center bg-blaze-surface border border-blaze-border rounded-xl shadow-md">
+            <button
+              onClick={() => cycleHalfView('prev')}
+              className="p-3 rounded-l-xl hover:bg-blaze-surface-light transition-colors"
+              title="Previous view"
+            >
+              <ChevronLeft className="w-7 h-7 text-blaze-blue" />
+            </button>
+            <div className="px-5 py-2 min-w-[140px] text-center border-x border-blaze-border">
+              <span className={`text-lg font-bold ${
+                halfView === 'total' ? 'text-blaze-green' :
+                halfView === 'first' ? 'text-blaze-blue' : 'text-blaze-orange'
+              }`}>
+                {getHalfViewLabel()}
+              </span>
+              <p className="text-xs text-blaze-text-muted">Click arrows to switch</p>
+            </div>
+            <button
+              onClick={() => cycleHalfView('next')}
+              className="p-3 rounded-r-xl hover:bg-blaze-surface-light transition-colors"
+              title="Next view"
+            >
+              <ChevronRight className="w-7 h-7 text-blaze-blue" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Match Selector */}
@@ -335,39 +410,12 @@ export default function TeamStatsPage() {
             </div>
           ) : (
             <>
-              {/* Half View Selector */}
-              <div className="flex items-center justify-center mb-4">
-                <div className="flex items-center bg-blaze-surface border border-blaze-border rounded-xl shadow-md">
-                  <button
-                    onClick={() => cycleHalfView('prev')}
-                    className="p-3 rounded-l-xl hover:bg-blaze-surface-light transition-colors"
-                    title="Previous view"
-                  >
-                    <ChevronLeft className="w-7 h-7 text-blaze-blue" />
-                  </button>
-                  <div className="px-5 py-2 min-w-[140px] text-center border-x border-blaze-border">
-                    <span className={`text-lg font-bold ${
-                      halfView === 'total' ? 'text-blaze-green' :
-                      halfView === 'first' ? 'text-blaze-blue' : 'text-blaze-orange'
-                    }`}>
-                      {getHalfViewLabel()}
-                    </span>
-                    <p className="text-xs text-blaze-text-muted">Click arrows to switch</p>
-                  </div>
-                  <button
-                    onClick={() => cycleHalfView('next')}
-                    className="p-3 rounded-r-xl hover:bg-blaze-surface-light transition-colors"
-                    title="Next view"
-                  >
-                    <ChevronRight className="w-7 h-7 text-blaze-blue" />
-                  </button>
-                </div>
-              </div>
-
               <div className="bg-blaze-surface rounded-xl shadow-sm overflow-hidden">
                 <div className="grid grid-cols-3 bg-blaze-surface-light border-b">
                   <div className="px-6 py-4 text-center">
-                    <p className="text-lg font-bold text-blaze-green">Our Team</p>
+                    <p className="text-lg font-bold text-blaze-green">
+                      {selectedTeam !== 'All Teams' ? selectedTeam : 'Our Team'}
+                    </p>
                   </div>
                   <div className="px-6 py-4 text-center border-x">
                     <p className="text-lg font-bold text-blaze-text-secondary">Metric</p>
@@ -496,7 +544,7 @@ export default function TeamStatsPage() {
       {/* Note about CV */}
       <div className="mt-6 bg-blaze-blue/10 rounded-xl p-4 text-center border border-blaze-blue/30">
         <p className="text-sm text-blaze-blue">
-          Some opponent stats show 0 - these will be automatically tracked when CV integration is added in Phase 2.
+          Opponent stats are available for matches with full event data (e.g. StatsBomb). Distance/speed metrics will be available when CV/GPS integration is added.
         </p>
       </div>
     </div>
