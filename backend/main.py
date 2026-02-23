@@ -231,14 +231,7 @@ def get_matches(
 ):
     query = db.query(models.Match)
 
-    # Coaches can only see matches for teams they are members of
-    if current_user.role == models.UserRole.coach:
-        team_names = get_user_team_names(current_user, db)
-        if team_names:
-            query = query.filter(models.Match.team.in_(team_names))
-        else:
-            # No team membership, return empty
-            return []
+    # Coaches see all matches (team filtering done client-side via team selector)
 
     matches = query.order_by(models.Match.date.desc()).offset(skip).limit(limit).all()
     return matches
@@ -321,15 +314,7 @@ def get_all_stats(
         else:
             return []  # No linked player, return empty
 
-    # Coaches can only see stats for matches belonging to their teams
-    if current_user.role == models.UserRole.coach:
-        team_names = get_user_team_names(current_user, db)
-        if team_names:
-            # Join with matches and filter by team
-            query = query.join(models.Match, models.PlayerStats.match_id == models.Match.id)
-            query = query.filter(models.Match.team.in_(team_names))
-        else:
-            return []  # No team membership
+    # Coaches see all stats (team filtering done client-side via team selector)
 
     if player_id:
         # If player role requests different player_id, deny
@@ -555,18 +540,8 @@ def get_team_season_stats(
     current_user: models.User = Depends(require_auth)
 ):
     """Get aggregated stats for all players"""
-    # Get team filter for coaches
+    # Coaches see all data (team filtering done client-side)
     team_filter_ids = None
-    if current_user.role == models.UserRole.coach:
-        team_names = get_user_team_names(current_user, db)
-        if team_names:
-            # Get match IDs for these teams
-            team_matches = db.query(models.Match.id).filter(models.Match.team.in_(team_names)).all()
-            team_filter_ids = [m.id for m in team_matches]
-            if not team_filter_ids:
-                return []  # No matches for these teams
-        else:
-            return []  # No team membership
 
     players = db.query(models.Player).all()
     team_stats = []

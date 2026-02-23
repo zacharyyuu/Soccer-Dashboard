@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Plus, Edit2, Trash2, Calendar } from 'lucide-react';
 import { matchesAPI, Match, MatchCreate } from '@/lib/api';
 
-const TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
+const DEFAULT_TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
 
 export default function MatchesPage() {
   const [matches, setMatches] = useState<Match[]>([]);
@@ -12,7 +12,7 @@ export default function MatchesPage() {
   const [formData, setFormData] = useState<MatchCreate>({
     date: new Date().toISOString().split('T')[0],
     opponent: '',
-    team: TEAMS[0],
+    team: DEFAULT_TEAMS[0],
     home_score: 0,
     away_score: 0,
     venue: '',
@@ -71,7 +71,7 @@ export default function MatchesPage() {
     setFormData({
       date: new Date().toISOString().split('T')[0],
       opponent: '',
-      team: TEAMS[0],
+      team: DEFAULT_TEAMS[0],
       home_score: 0,
       away_score: 0,
       venue: '',
@@ -84,7 +84,7 @@ export default function MatchesPage() {
     setFormData({
       date: new Date(match.date).toISOString().split('T')[0],
       opponent: match.opponent,
-      team: match.team || TEAMS[0],
+      team: match.team || DEFAULT_TEAMS[0],
       home_score: match.home_score,
       away_score: match.away_score,
       venue: match.venue || '',
@@ -162,7 +162,7 @@ export default function MatchesPage() {
                     {new Date(match.date).toLocaleDateString()}
                   </td>
                   <td className="px-6 py-4 text-sm text-blaze-text-secondary">
-                    {match.team || 'School Varsity'}
+                    {match.team || '—'}
                   </td>
                   <td className="px-6 py-4 text-sm font-medium text-blaze-text">
                     {match.opponent}
@@ -228,7 +228,7 @@ export default function MatchesPage() {
                       onChange={(e) => setFormData({ ...formData, team: e.target.value })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                     >
-                      {TEAMS.map(t => <option key={t} value={t}>{t}</option>)}
+                      {Array.from(new Set([...DEFAULT_TEAMS, ...matches.map(m => m.team).filter(Boolean)])).map(t => <option key={t} value={t}>{t}</option>)}
                     </select>
                   </div>
                 </div>

@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Plus, X, MapPin, Users } from 'lucide-react'
 import { playersAPI, matchesAPI, statsAPI, Player, Match, PlayerStats, PlayerStatsCreate } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
-const TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
+// Teams are derived dynamically from match data (see teamStatsData computation below)
 
 // Position options
 const POSITIONS = [
@@ -32,11 +32,17 @@ interface TeamStats {
   minutes: number;
   goals: number;
   assists: number;
+  shots: number;
+  shotsOnTarget: number;
   xg: number;
   passesCompleted: number;
   passesAttempted: number;
   longPassesCompleted: number;
   longPassesAttempted: number;
+  crossesCompleted: number;
+  crossesAttempted: number;
+  passesFinalThirdCompleted: number;
+  passesFinalThirdAttempted: number;
   dribblesCompleted: number;
   dribblesAttempted: number;
   duelsWon: number;
@@ -44,6 +50,7 @@ interface TeamStats {
   interceptions: number;
   clearances: number;
   tackles: number;
+  tacklesWon: number;
   fouls: number;
   foulsSuffered: number;
   distance: number;
@@ -61,6 +68,7 @@ export default function PersonalStatsPage() {
   const [matches, setMatches] = useState<Match[]>([]);
   const [allStats, setAllStats] = useState<PlayerStats[]>([]);
   const [selectedPlayer, setSelectedPlayer] = useState<number | null>(null);
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [showPlayerSelector, setShowPlayerSelector] = useState(false);
   const [expandedTeams, setExpandedTeams] = useState<Set<string>>(new Set());
@@ -147,7 +155,10 @@ export default function PersonalStatsPage() {
     return { fullMatchStats, firstHalf, secondHalf, hasHalfData: !!(firstHalf || secondHalf) };
   };
 
-  const teamStatsData: TeamStats[] = TEAMS.map(team => {
+  // Derive teams dynamically from match data
+  const dynamicTeams = Array.from(new Set(matches.map(m => m.team).filter(Boolean)));
+
+  const teamStatsData: TeamStats[] = dynamicTeams.map(team => {
     const teamMatches = matches.filter(m => m.team === team);
     const teamMatchIds = new Set(teamMatches.map(m => m.id));
     const allTeamStats = playerStats.filter(s => teamMatchIds.has(s.match_id));
@@ -161,11 +172,17 @@ export default function PersonalStatsPage() {
       minutes: stats.reduce((sum, s) => sum + s.minutes_played, 0),
       goals: stats.reduce((sum, s) => sum + s.goals, 0),
       assists: stats.reduce((sum, s) => sum + s.assists, 0),
+      shots: stats.reduce((sum, s) => sum + (s.shots || 0), 0),
+      shotsOnTarget: stats.reduce((sum, s) => sum + (s.shots_on_target || 0), 0),
       xg: stats.reduce((sum, s) => sum + (s.xg || 0), 0),
       passesCompleted: stats.reduce((sum, s) => sum + s.passes_completed, 0),
       passesAttempted: stats.reduce((sum, s) => sum + s.passes_attempted, 0),
       longPassesCompleted: stats.reduce((sum, s) => sum + (s.long_passes_completed || 0), 0),
       longPassesAttempted: stats.reduce((sum, s) => sum + (s.long_passes_attempted || 0), 0),
+      crossesCompleted: stats.reduce((sum, s) => sum + (s.crosses_completed || 0), 0),
+      crossesAttempted: stats.reduce((sum, s) => sum + (s.crosses_attempted || 0), 0),
+      passesFinalThirdCompleted: stats.reduce((sum, s) => sum + (s.passes_final_third_completed || 0), 0),
+      passesFinalThirdAttempted: stats.reduce((sum, s) => sum + (s.passes_final_third_attempted || 0), 0),
       dribblesCompleted: stats.reduce((sum, s) => sum + (s.dribbles_completed || 0), 0),
       dribblesAttempted: stats.reduce((sum, s) => sum + (s.dribbles_attempted || 0), 0),
       duelsWon: stats.reduce((sum, s) => sum + (s.duels_won || 0), 0),
@@ -173,6 +190,7 @@ export default function PersonalStatsPage() {
       interceptions: stats.reduce((sum, s) => sum + (s.interceptions || 0), 0),
       clearances: stats.reduce((sum, s) => sum + (s.clearances || 0), 0),
       tackles: stats.reduce((sum, s) => sum + s.tackles, 0),
+      tacklesWon: stats.reduce((sum, s) => sum + (s.tackles_won || 0), 0),
       fouls: stats.reduce((sum, s) => sum + (s.fouls || 0), 0),
       foulsSuffered: stats.reduce((sum, s) => sum + (s.fouls_suffered || 0), 0),
       distance: stats.reduce((sum, s) => sum + s.distance_covered, 0),
@@ -193,11 +211,17 @@ export default function PersonalStatsPage() {
     minutes: teamStatsData.reduce((sum, t) => sum + t.minutes, 0),
     goals: teamStatsData.reduce((sum, t) => sum + t.goals, 0),
     assists: teamStatsData.reduce((sum, t) => sum + t.assists, 0),
+    shots: teamStatsData.reduce((sum, t) => sum + t.shots, 0),
+    shotsOnTarget: teamStatsData.reduce((sum, t) => sum + t.shotsOnTarget, 0),
     xg: teamStatsData.reduce((sum, t) => sum + t.xg, 0),
     passesCompleted: teamStatsData.reduce((sum, t) => sum + t.passesCompleted, 0),
     passesAttempted: teamStatsData.reduce((sum, t) => sum + t.passesAttempted, 0),
     longPassesCompleted: teamStatsData.reduce((sum, t) => sum + t.longPassesCompleted, 0),
     longPassesAttempted: teamStatsData.reduce((sum, t) => sum + t.longPassesAttempted, 0),
+    crossesCompleted: teamStatsData.reduce((sum, t) => sum + t.crossesCompleted, 0),
+    crossesAttempted: teamStatsData.reduce((sum, t) => sum + t.crossesAttempted, 0),
+    passesFinalThirdCompleted: teamStatsData.reduce((sum, t) => sum + t.passesFinalThirdCompleted, 0),
+    passesFinalThirdAttempted: teamStatsData.reduce((sum, t) => sum + t.passesFinalThirdAttempted, 0),
     dribblesCompleted: teamStatsData.reduce((sum, t) => sum + t.dribblesCompleted, 0),
     dribblesAttempted: teamStatsData.reduce((sum, t) => sum + t.dribblesAttempted, 0),
     duelsWon: teamStatsData.reduce((sum, t) => sum + t.duelsWon, 0),
@@ -205,6 +229,7 @@ export default function PersonalStatsPage() {
     interceptions: teamStatsData.reduce((sum, t) => sum + t.interceptions, 0),
     clearances: teamStatsData.reduce((sum, t) => sum + t.clearances, 0),
     tackles: teamStatsData.reduce((sum, t) => sum + t.tackles, 0),
+    tacklesWon: teamStatsData.reduce((sum, t) => sum + t.tacklesWon, 0),
     fouls: teamStatsData.reduce((sum, t) => sum + t.fouls, 0),
     foulsSuffered: teamStatsData.reduce((sum, t) => sum + t.foulsSuffered, 0),
     distance: teamStatsData.reduce((sum, t) => sum + t.distance, 0),
@@ -332,16 +357,17 @@ export default function PersonalStatsPage() {
     { key: 'goals', label: 'G', title: 'Goals' },
     { key: 'xg', label: 'xG', title: 'Expected Goals' },
     { key: 'assists', label: 'A', title: 'Assists' },
+    { key: 'shots', label: 'Sh', title: 'Shots' },
+    { key: 'shotsOnTarget', label: 'SoT', title: 'Shots on Target' },
     { key: 'passes', label: 'Pass%', title: 'Passes / Success %' },
-    { key: 'longPasses', label: 'LPass%', title: 'Long Passes / Success %' },
     { key: 'dribbles', label: 'Drb%', title: 'Dribbles / Success %' },
     { key: 'duels', label: 'Duel%', title: 'Duels Won / %' },
     { key: 'interceptions', label: 'Int', title: 'Interceptions' },
     { key: 'clearances', label: 'Clr', title: 'Clearances' },
-    { key: 'tackles', label: 'Tkl', title: 'Tackles' },
-    { key: 'fouls', label: 'Fls', title: 'Fouls' },
+    { key: 'tackles', label: 'Tkl%', title: 'Tackles Won / %' },
+    { key: 'fouls', label: 'Fls', title: 'Fouls Committed' },
     { key: 'foulsSuffered', label: 'FlsS', title: 'Fouls Suffered' },
-    { key: 'distance', label: 'Dist', title: 'Distance (m)' },
+    { key: 'distance', label: 'Dist', title: 'Distance Covered (m)' },
     { key: 'highSpeed', label: 'HSR', title: 'High Speed Running (m)' },
     { key: 'mpm', label: 'M/M', title: 'Meters per Minute' },
     { key: 'yellow', label: 'YC', title: 'Yellow Cards' },
@@ -351,8 +377,15 @@ export default function PersonalStatsPage() {
   // Get selected player info
   const selectedPlayerData = players.find(p => p.id === selectedPlayer);
 
-  // Group players by position for the selector
-  const playersByPosition = players.reduce((acc, player) => {
+  // Derive available teams from players
+  const playerTeams = Array.from(new Set(players.map(p => p.team).filter(Boolean))) as string[];
+
+  // Filter players by selected team, then group by position for the selector
+  const filteredPlayers = selectedTeamFilter
+    ? players.filter(p => p.team === selectedTeamFilter)
+    : players;
+
+  const playersByPosition = filteredPlayers.reduce((acc, player) => {
     const pos = player.position || 'Unassigned';
     if (!acc[pos]) acc[pos] = [];
     acc[pos].push(player);
@@ -367,6 +400,19 @@ export default function PersonalStatsPage() {
           <p className="text-blaze-text-secondary">Click on a match row to view detailed breakdown below</p>
         </div>
         <div className="flex items-center gap-4">
+          {/* Team Filter */}
+          {canSelectPlayers && (
+            <select
+              value={selectedTeamFilter}
+              onChange={(e) => { setSelectedTeamFilter(e.target.value); setSelectedPlayer(null); }}
+              className="px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface text-sm"
+            >
+              <option value="">All Teams</option>
+              {playerTeams.map(t => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+          )}
           {/* Player Selector for Admin/Coach */}
           {canSelectPlayers && (
             <div className="relative" data-player-selector>
@@ -529,13 +575,14 @@ export default function PersonalStatsPage() {
                       <td className="px-3 py-4 text-center text-blaze-green font-bold">{teamData.goals}</td>
                       <td className="px-3 py-4 text-center text-emerald-600">{teamData.xg.toFixed(2)}</td>
                       <td className="px-3 py-4 text-center text-blue-600 font-bold">{teamData.assists}</td>
+                      <td className="px-3 py-4 text-center">{teamData.shots}</td>
+                      <td className="px-3 py-4 text-center">{teamData.shotsOnTarget}</td>
                       <td className="px-3 py-4 text-center">{formatPercent(teamData.passesCompleted, teamData.passesAttempted)}</td>
-                      <td className="px-3 py-4 text-center">{formatPercent(teamData.longPassesCompleted, teamData.longPassesAttempted)}</td>
                       <td className="px-3 py-4 text-center">{formatPercent(teamData.dribblesCompleted, teamData.dribblesAttempted)}</td>
                       <td className="px-3 py-4 text-center">{formatPercent(teamData.duelsWon, teamData.duelsTotal)}</td>
                       <td className="px-3 py-4 text-center">{teamData.interceptions}</td>
                       <td className="px-3 py-4 text-center">{teamData.clearances}</td>
-                      <td className="px-3 py-4 text-center">{teamData.tackles}</td>
+                      <td className="px-3 py-4 text-center">{formatPercent(teamData.tacklesWon, teamData.tackles)}</td>
                       <td className="px-3 py-4 text-center">{teamData.fouls}</td>
                       <td className="px-3 py-4 text-center">{teamData.foulsSuffered}</td>
                       <td className="px-3 py-4 text-center">{Math.round(teamData.distance)}</td>
@@ -599,13 +646,14 @@ export default function PersonalStatsPage() {
                             <td className="px-3 py-3 text-center text-blaze-green">{stat.goals}</td>
                             <td className="px-3 py-3 text-center text-emerald-600">{(stat.xg || 0).toFixed(2)}</td>
                             <td className="px-3 py-3 text-center text-blue-600">{stat.assists}</td>
+                            <td className="px-3 py-3 text-center">{stat.shots || 0}</td>
+                            <td className="px-3 py-3 text-center">{stat.shots_on_target || 0}</td>
                             <td className="px-3 py-3 text-center">{formatPercent(stat.passes_completed, stat.passes_attempted)}</td>
-                            <td className="px-3 py-3 text-center">{formatPercent(stat.long_passes_completed || 0, stat.long_passes_attempted || 0)}</td>
                             <td className="px-3 py-3 text-center">{formatPercent(stat.dribbles_completed || 0, stat.dribbles_attempted || 0)}</td>
                             <td className="px-3 py-3 text-center">{formatPercent(stat.duels_won || 0, stat.duels_total || 0)}</td>
                             <td className="px-3 py-3 text-center">{stat.interceptions || 0}</td>
                             <td className="px-3 py-3 text-center">{stat.clearances || 0}</td>
-                            <td className="px-3 py-3 text-center">{stat.tackles}</td>
+                            <td className="px-3 py-3 text-center">{formatPercent(stat.tackles_won || 0, stat.tackles)}</td>
                             <td className="px-3 py-3 text-center">{stat.fouls || 0}</td>
                             <td className="px-3 py-3 text-center">{stat.fouls_suffered || 0}</td>
                             <td className="px-3 py-3 text-center">{Math.round(stat.distance_covered)}</td>
@@ -641,13 +689,14 @@ export default function PersonalStatsPage() {
                               <td className="px-3 py-2 text-center text-blaze-green">{firstHalf.goals}</td>
                               <td className="px-3 py-2 text-center text-emerald-600">{(firstHalf.xg || 0).toFixed(2)}</td>
                               <td className="px-3 py-2 text-center text-blue-600">{firstHalf.assists}</td>
+                              <td className="px-3 py-2 text-center">{firstHalf.shots || 0}</td>
+                              <td className="px-3 py-2 text-center">{firstHalf.shots_on_target || 0}</td>
                               <td className="px-3 py-2 text-center">{formatPercent(firstHalf.passes_completed, firstHalf.passes_attempted)}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.long_passes_completed || 0, firstHalf.long_passes_attempted || 0)}</td>
                               <td className="px-3 py-2 text-center">{formatPercent(firstHalf.dribbles_completed || 0, firstHalf.dribbles_attempted || 0)}</td>
                               <td className="px-3 py-2 text-center">{formatPercent(firstHalf.duels_won || 0, firstHalf.duels_total || 0)}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.interceptions || 0}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.clearances || 0}</td>
-                              <td className="px-3 py-2 text-center">{firstHalf.tackles}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.tackles_won || 0, firstHalf.tackles)}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.fouls || 0}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.fouls_suffered || 0}</td>
                               <td className="px-3 py-2 text-center">{Math.round(firstHalf.distance_covered)}</td>
@@ -682,13 +731,14 @@ export default function PersonalStatsPage() {
                               <td className="px-3 py-2 text-center text-blaze-green">{secondHalf.goals}</td>
                               <td className="px-3 py-2 text-center text-emerald-600">{(secondHalf.xg || 0).toFixed(2)}</td>
                               <td className="px-3 py-2 text-center text-blue-600">{secondHalf.assists}</td>
+                              <td className="px-3 py-2 text-center">{secondHalf.shots || 0}</td>
+                              <td className="px-3 py-2 text-center">{secondHalf.shots_on_target || 0}</td>
                               <td className="px-3 py-2 text-center">{formatPercent(secondHalf.passes_completed, secondHalf.passes_attempted)}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.long_passes_completed || 0, secondHalf.long_passes_attempted || 0)}</td>
                               <td className="px-3 py-2 text-center">{formatPercent(secondHalf.dribbles_completed || 0, secondHalf.dribbles_attempted || 0)}</td>
                               <td className="px-3 py-2 text-center">{formatPercent(secondHalf.duels_won || 0, secondHalf.duels_total || 0)}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.interceptions || 0}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.clearances || 0}</td>
-                              <td className="px-3 py-2 text-center">{secondHalf.tackles}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.tackles_won || 0, secondHalf.tackles)}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.fouls || 0}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.fouls_suffered || 0}</td>
                               <td className="px-3 py-2 text-center">{Math.round(secondHalf.distance_covered)}</td>
@@ -704,7 +754,7 @@ export default function PersonalStatsPage() {
 
                     {expandedTeams.has(teamData.team) && teamData.matchStats.length === 0 && (
                       <tr className="bg-blaze-surface-light">
-                        <td colSpan={20} className="px-10 py-4 text-center text-blaze-text-muted">
+                        <td colSpan={21} className="px-10 py-4 text-center text-blaze-text-muted">
                           No matches recorded for {teamData.team}
                         </td>
                       </tr>
@@ -720,13 +770,14 @@ export default function PersonalStatsPage() {
                   <td className="px-3 py-4 text-center text-blaze-green">{totals.goals}</td>
                   <td className="px-3 py-4 text-center text-emerald-600">{totals.xg.toFixed(2)}</td>
                   <td className="px-3 py-4 text-center text-blue-600">{totals.assists}</td>
+                  <td className="px-3 py-4 text-center">{totals.shots}</td>
+                  <td className="px-3 py-4 text-center">{totals.shotsOnTarget}</td>
                   <td className="px-3 py-4 text-center">{formatPercent(totals.passesCompleted, totals.passesAttempted)}</td>
-                  <td className="px-3 py-4 text-center">{formatPercent(totals.longPassesCompleted, totals.longPassesAttempted)}</td>
                   <td className="px-3 py-4 text-center">{formatPercent(totals.dribblesCompleted, totals.dribblesAttempted)}</td>
                   <td className="px-3 py-4 text-center">{formatPercent(totals.duelsWon, totals.duelsTotal)}</td>
                   <td className="px-3 py-4 text-center">{totals.interceptions}</td>
                   <td className="px-3 py-4 text-center">{totals.clearances}</td>
-                  <td className="px-3 py-4 text-center">{totals.tackles}</td>
+                  <td className="px-3 py-4 text-center">{formatPercent(totals.tacklesWon, totals.tackles)}</td>
                   <td className="px-3 py-4 text-center">{totals.fouls}</td>
                   <td className="px-3 py-4 text-center">{totals.foulsSuffered}</td>
                   <td className="px-3 py-4 text-center">{Math.round(totals.distance)}</td>
@@ -769,6 +820,8 @@ export default function PersonalStatsPage() {
             const duelWinRate = calcPercent(highlightedStat.duels_won || 0, highlightedStat.duels_total || 0);
             const shotAccuracy = calcPercent(highlightedStat.shots_on_target || 0, highlightedStat.shots || 0);
             const tackleSuccess = calcPercent(highlightedStat.tackles_won || 0, highlightedStat.tackles || 0);
+            const crossAccuracy = calcPercent(highlightedStat.crosses_completed || 0, highlightedStat.crosses_attempted || 0);
+            const finalThirdAccuracy = calcPercent(highlightedStat.passes_final_third_completed || 0, highlightedStat.passes_final_third_attempted || 0);
 
             // Determine if this is a half stat or full match
             const periodLabel = highlightedStat.half === 1 ? '1st Half' : highlightedStat.half === 2 ? '2nd Half' : 'Full Match';
@@ -799,7 +852,7 @@ export default function PersonalStatsPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-6">
+                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-6">
                   <CircleProgress
                     percentage={passAccuracy}
                     label="Pass Accuracy"
@@ -810,6 +863,18 @@ export default function PersonalStatsPage() {
                     percentage={longPassAccuracy}
                     label="Long Pass"
                     sublabel={`${highlightedStat.long_passes_completed || 0}/${highlightedStat.long_passes_attempted || 0}`}
+                    color="auto"
+                  />
+                  <CircleProgress
+                    percentage={crossAccuracy}
+                    label="Cross Accuracy"
+                    sublabel={`${highlightedStat.crosses_completed || 0}/${highlightedStat.crosses_attempted || 0}`}
+                    color="auto"
+                  />
+                  <CircleProgress
+                    percentage={finalThirdAccuracy}
+                    label="Final Third"
+                    sublabel={`${highlightedStat.passes_final_third_completed || 0}/${highlightedStat.passes_final_third_attempted || 0}`}
                     color="auto"
                   />
                   <CircleProgress
@@ -886,13 +951,14 @@ export default function PersonalStatsPage() {
               <div><span className="font-medium text-blaze-text">G</span> - Goals</div>
               <div><span className="font-medium text-emerald-600">xG</span> - Expected Goals</div>
               <div><span className="font-medium text-blaze-text">A</span> - Assists</div>
+              <div><span className="font-medium text-blaze-text">Sh</span> - Shots</div>
+              <div><span className="font-medium text-blaze-text">SoT</span> - Shots on Target</div>
               <div><span className="font-medium text-blaze-text">Pass%</span> - Passes / Success %</div>
-              <div><span className="font-medium text-blaze-text">LPass%</span> - Long Passes / Success %</div>
               <div><span className="font-medium text-blaze-text">Drb%</span> - Dribbles / Success %</div>
               <div><span className="font-medium text-blaze-text">Duel%</span> - Duels Won / %</div>
               <div><span className="font-medium text-blaze-text">Int</span> - Interceptions</div>
               <div><span className="font-medium text-blaze-text">Clr</span> - Clearances</div>
-              <div><span className="font-medium text-blaze-text">Tkl</span> - Tackles</div>
+              <div><span className="font-medium text-blaze-text">Tkl%</span> - Tackles Won / %</div>
               <div><span className="font-medium text-blaze-text">Fls</span> - Fouls Committed</div>
               <div><span className="font-medium text-blaze-text">FlsS</span> - Fouls Suffered</div>
               <div><span className="font-medium text-blaze-text">Dist</span> - Distance Covered (m)</div>

@@ -320,6 +320,10 @@ export interface PlayerStats {
   distance_covered: number;
   high_speed_distance: number;
   sprints: number;
+  crosses_completed: number;
+  crosses_attempted: number;
+  passes_final_third_completed: number;
+  passes_final_third_attempted: number;
   yellow_cards: number;
   red_cards: number;
   created_at: string;
@@ -353,6 +357,10 @@ export interface PlayerStatsCreate {
   distance_covered?: number;
   high_speed_distance?: number;
   sprints?: number;
+  crosses_completed?: number;
+  crosses_attempted?: number;
+  passes_final_third_completed?: number;
+  passes_final_third_attempted?: number;
   yellow_cards?: number;
   red_cards?: number;
 }

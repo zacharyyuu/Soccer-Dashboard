@@ -112,6 +112,10 @@ class PlayerStats(Base):
     distance_covered = Column(Float, default=0.0)  # in meters
     high_speed_distance = Column(Float, default=0.0)  # in meters
     sprints = Column(Integer, default=0)
+    crosses_completed = Column(Integer, default=0)
+    crosses_attempted = Column(Integer, default=0)
+    passes_final_third_completed = Column(Integer, default=0)
+    passes_final_third_attempted = Column(Integer, default=0)
     yellow_cards = Column(Integer, default=0)
     red_cards = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)

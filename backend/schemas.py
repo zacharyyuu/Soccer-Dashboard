@@ -187,6 +187,10 @@ class PlayerStatsBase(BaseModel):
     distance_covered: float = 0.0
     high_speed_distance: float = 0.0
     sprints: int = 0
+    crosses_completed: int = 0
+    crosses_attempted: int = 0
+    passes_final_third_completed: int = 0
+    passes_final_third_attempted: int = 0
     yellow_cards: int = 0
     red_cards: int = 0
 
@@ -221,6 +225,10 @@ class PlayerStatsUpdate(BaseModel):
     distance_covered: Optional[float] = None
     high_speed_distance: Optional[float] = None
     sprints: Optional[int] = None
+    crosses_completed: Optional[int] = None
+    crosses_attempted: Optional[int] = None
+    passes_final_third_completed: Optional[int] = None
+    passes_final_third_attempted: Optional[int] = None
     yellow_cards: Optional[int] = None
     red_cards: Optional[int] = None
 

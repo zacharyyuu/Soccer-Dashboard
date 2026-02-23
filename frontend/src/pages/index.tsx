@@ -773,9 +773,9 @@ export default function HomePage() {
                   onChange={(e) => setNewMatch({ ...newMatch, team: e.target.value })}
                   className="w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                 >
-                  <option value="School Varsity">School Varsity</option>
-                  <option value="YPL U18">YPL U18</option>
-                  <option value="First Team">First Team</option>
+                  {Array.from(new Set(['School Varsity', 'YPL U18', 'First Team', ...matches.map(m => m.team).filter(Boolean)])).map(t => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -998,12 +998,23 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
   // Filter matches by team for KPIs
   const teamMatches = matches.filter(m => m.team === currentTeamForKpi);
 
-  // Team colors for calendar
-  const teamColors: Record<string, string> = {
+  // Team colors for calendar — known teams get fixed colors, others get auto-assigned
+  const PALETTE = ['bg-blaze-blue', 'bg-purple-500', 'bg-blaze-green', 'bg-amber-500', 'bg-rose-500', 'bg-cyan-500', 'bg-indigo-500', 'bg-teal-500'];
+  const KNOWN_COLORS: Record<string, string> = {
     'School Varsity': 'bg-blaze-blue',
     'YPL U18': 'bg-purple-500',
     'First Team': 'bg-blaze-green',
   };
+  const teamColors: Record<string, string> = {};
+  let colorIdx = 0;
+  teams.forEach(t => {
+    if (KNOWN_COLORS[t]) {
+      teamColors[t] = KNOWN_COLORS[t];
+    } else {
+      teamColors[t] = PALETTE[colorIdx % PALETTE.length];
+      colorIdx++;
+    }
+  });
 
   // Calculate team KPIs for selected team
   const totalMatches = teamMatches.length;
