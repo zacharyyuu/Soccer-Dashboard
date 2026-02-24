@@ -1,0 +1,170 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApproved() {
+      return isSignedIn() && getUserDoc().status == 'approved';
+    }
+
+    function isAdmin() {
+      return isApproved() && getUserDoc().role == 'admin';
+    }
+
+    function isCoachOrAdmin() {
+      return isApproved() && getUserDoc().role in ['admin', 'coach'];
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if isApproved() || isOwner(userId);
+      allow create: if isSignedIn() && isOwner(userId);
+      allow update: if isAdmin() || isOwner(userId);
+      allow delete: if isAdmin();
+    }
+
+    // Teams collection
+    match /teams/{teamId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+
+      match /members/{memberId} {
+        allow read: if isApproved();
+        allow create: if isApproved();
+        allow update, delete: if isCoachOrAdmin();
+      }
+    }
+
+    // Players collection
+    match /players/{playerId} {
+      allow read: if isApproved();
+      allow write: if isApproved();
+    }
+
+    // Matches collection
+    match /matches/{matchId} {
+      allow read: if isApproved();
+      allow write: if isApproved();
+    }
+
+    // Unified events
+    match /unified_events/{eventId} {
+      allow read: if isApproved();
+      allow write: if isApproved();
+    }
+
+    // Player stats
+    match /player_stats/{statId} {
+      allow read: if isApproved();
+      allow write: if isApproved();
+    }
+
+    // Position batches
+    match /position_batches/{batchId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+    }
+
+    // Match stats (pre-computed aggregations)
+    match /match_stats/{matchId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+    }
+
+    // Conversations and messages
+    match /conversations/{conversationId} {
+      allow read: if isApproved()
+        && request.auth.uid in resource.data.participantIds;
+      allow create: if isApproved();
+      allow update: if isApproved()
+        && request.auth.uid in resource.data.participantIds;
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isApproved();
+        allow create: if isApproved();
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // League tables and standings
+    match /league_tables/{tableId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+
+      match /standings/{standingId} {
+        allow read: if isApproved();
+        allow write: if isCoachOrAdmin();
+      }
+    }
+
+    // Match videos
+    match /match_videos/{videoId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+    }
+
+    // Video clips
+    match /video_clips/{clipId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+    }
+
+    // Highlights
+    match /highlights/{highlightId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+
+      match /clips/{clipId} {
+        allow read: if isApproved();
+        allow write: if isCoachOrAdmin();
+      }
+    }
+
+    // Seasons
+    match /seasons/{seasonId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Fixtures
+    match /fixtures/{fixtureId} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+    }
+
+    // Announcements
+    match /announcements/{announcementId} {
+      allow read: if isApproved();
+      allow create: if isAdmin();
+      allow update: if isApproved(); // users can mark as read
+      allow delete: if isAdmin();
+    }
+
+    // Feedback
+    match /feedback/{feedbackId} {
+      allow read: if isApproved();
+      allow create: if isApproved(); // any user can submit feedback
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Role permissions (dynamic permission system)
+    match /role_permissions/{roleId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+  }
+}

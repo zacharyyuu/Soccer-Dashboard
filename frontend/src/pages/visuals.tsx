@@ -5,15 +5,18 @@ import {
   playersAPI,
   matchesAPI,
   unifiedEventsAPI,
+  toStatsBombCoords,
+  fromStatsBombCoords,
+} from '@/lib/api';
+import type {
   Position,
   Player,
   Match,
   UnifiedEvent,
   UnifiedEventStats,
-  toStatsBombCoords,
-  fromStatsBombCoords,
 } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 
 type VisualType = 'overview' | 'heatmap' | 'shots' | 'passing' | 'distribution' | 'progressive';
 
@@ -47,7 +50,8 @@ function legacyToStatsBomb(x: number, y: number) {
 }
 
 export default function VisualsPage() {
-  const { user, isCoach, isAdmin, isPlayer } = useAuth();
+  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
   const heatmapCanvasRef = useRef<HTMLCanvasElement>(null);
   const shotsCanvasRef = useRef<HTMLCanvasElement>(null);
   const passingCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -63,7 +67,7 @@ export default function VisualsPage() {
   const [matches, setMatches] = useState<Match[]>([]);
   const [selectedPlayer, setSelectedPlayer] = useState<string>('');
   const [selectedPlayers, setSelectedPlayers] = useState<string[]>([]);
-  const [selectedMatch, setSelectedMatch] = useState<number | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [showPlayerDropdown, setShowPlayerDropdown] = useState(false);
@@ -81,16 +85,16 @@ export default function VisualsPage() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const canSelectPlayer = isCoach || isAdmin;
+  const canSelectPlayer = hasCapability('selectAnyPlayer');
 
   // Get unique teams and players from unified events
-  const availableTeams = [...new Set(unifiedEvents.map(e => e.team))];
-  const availablePlayers = [...new Set(
+  const availableTeams = Array.from(new Set(unifiedEvents.map(e => e.team)));
+  const availablePlayers = Array.from(new Set(
     (selectedTeam
       ? unifiedEvents.filter(e => e.team === selectedTeam)
       : unifiedEvents
-    ).map(e => e.player_name).filter(Boolean)
-  )] as string[];
+    ).map(e => e.playerName).filter(Boolean)
+  )) as string[];
 
   // Filter matches by selected team
   const filteredMatches = selectedTeam
@@ -115,7 +119,7 @@ export default function VisualsPage() {
         positionsAPI.getAll(),
         playersAPI.getAll(),
         matchesAPI.getAll(),
-        unifiedEventsAPI.getAll({ limit: 5000 }),
+        unifiedEventsAPI.getAllFlat(),
         unifiedEventsAPI.getStats(),
       ]);
       setPositions(posData);
@@ -132,11 +136,11 @@ export default function VisualsPage() {
 
   async function fetchEvents() {
     try {
-      const filters: { limit: number; match_id?: number } = { limit: 5000 };
-      if (selectedMatch) filters.match_id = selectedMatch;
-      const statsFilters = selectedMatch ? { match_id: selectedMatch } : undefined;
+      const filters: { matchId?: string } = {};
+      if (selectedMatch) filters.matchId = selectedMatch;
+      const statsFilters = selectedMatch ? { matchId: selectedMatch } : undefined;
       const [eventsData, statsData] = await Promise.all([
-        unifiedEventsAPI.getAll(filters),
+        unifiedEventsAPI.getAllFlat(filters),
         unifiedEventsAPI.getStats(statsFilters),
       ]);
       setUnifiedEvents(eventsData);
@@ -154,13 +158,13 @@ export default function VisualsPage() {
       events = events.filter(e => e.team === selectedTeam);
     }
     if (selectedMatch) {
-      events = events.filter(e => e.match_id === selectedMatch);
+      events = events.filter(e => e.matchId === selectedMatch);
     }
     if (selectedPlayer) {
-      events = events.filter(e => e.player_name === selectedPlayer);
+      events = events.filter(e => e.playerName === selectedPlayer);
     }
     if (selectedPlayers.length > 0) {
-      events = events.filter(e => e.player_name && selectedPlayers.includes(e.player_name));
+      events = events.filter(e => e.playerName && selectedPlayers.includes(e.playerName));
     }
 
     return events;
@@ -336,20 +340,20 @@ export default function VisualsPage() {
     drawField(ctx, width, height);
 
     const shots = filteredEvents().filter(e =>
-      e.event_type === 'Shot' || e.event_type === 'Goal'
+      e.eventType === 'Shot' || e.eventType === 'Goal'
     );
 
     shots.forEach(shot => {
       const { x: canvasX, y: canvasY } = toCanvas(shot.x, shot.y, width, height);
 
       // Size based on xG (larger = higher xG)
-      const baseSize = shot.event_type === 'Goal' ? 12 : 8;
+      const baseSize = shot.eventType === 'Goal' ? 12 : 8;
       const xgSize = shot.xg ? baseSize + shot.xg * 10 : baseSize;
 
       ctx.beginPath();
       ctx.arc(canvasX, canvasY, xgSize, 0, Math.PI * 2);
 
-      if (shot.event_type === 'Goal') {
+      if (shot.eventType === 'Goal') {
         ctx.fillStyle = '#22c55e';
         ctx.fill();
         ctx.strokeStyle = '#fff';
@@ -386,7 +390,7 @@ export default function VisualsPage() {
     drawField(ctx, width, height);
 
     const passes = filteredEvents().filter(e =>
-      e.event_type === 'Pass' && e.end_x != null && e.end_y != null
+      e.eventType === 'Pass' && e.endX != null && e.endY != null
     );
 
     // Limit passes for performance
@@ -394,7 +398,7 @@ export default function VisualsPage() {
 
     passesToDraw.forEach(pass => {
       const start = toCanvas(pass.x, pass.y, width, height);
-      const end = toCanvas(pass.end_x!, pass.end_y!, width, height);
+      const end = toCanvas(pass.endX!, pass.endY!, width, height);
 
       // Color by outcome (null outcome = completed pass in StatsBomb data)
       let color: string;
@@ -402,14 +406,14 @@ export default function VisualsPage() {
         color = 'rgba(239, 68, 68, 0.5)'; // red
       } else {
         // Success, null, or any other outcome = completed pass
-        color = pass.is_progressive ? 'rgba(34, 197, 94, 0.7)' : 'rgba(59, 130, 246, 0.5)';
+        color = pass.isProgressive ? 'rgba(34, 197, 94, 0.7)' : 'rgba(59, 130, 246, 0.5)';
       }
 
       ctx.beginPath();
       ctx.moveTo(start.x, start.y);
       ctx.lineTo(end.x, end.y);
       ctx.strokeStyle = color;
-      ctx.lineWidth = pass.is_progressive ? 3 : 2;
+      ctx.lineWidth = pass.isProgressive ? 3 : 2;
       ctx.stroke();
 
       // Arrow head
@@ -434,16 +438,16 @@ export default function VisualsPage() {
     drawField(ctx, width, height);
 
     const progressiveActions = filteredEvents().filter(e =>
-      e.is_progressive && e.end_x != null && e.end_y != null
+      e.isProgressive && e.endX != null && e.endY != null
     );
 
     progressiveActions.forEach(action => {
       const start = toCanvas(action.x, action.y, width, height);
-      const end = toCanvas(action.end_x!, action.end_y!, width, height);
+      const end = toCanvas(action.endX!, action.endY!, width, height);
 
       // Color by type
-      const isPass = action.event_type === 'Pass';
-      const isCarry = action.event_type === 'Carry';
+      const isPass = action.eventType === 'Pass';
+      const isCarry = action.eventType === 'Carry';
       let color = '#22c55e';
       if (isCarry) color = '#f59e0b';
 
@@ -491,7 +495,7 @@ export default function VisualsPage() {
       { name: 'Att Third\nRight', xMin: 80, xMax: 120, yMin: 40, yMax: 80 },
     ];
 
-    const passes = filteredEvents().filter(e => e.event_type === 'Pass');
+    const passes = filteredEvents().filter(e => e.eventType === 'Pass');
     const zoneCounts: Record<string, number> = {};
 
     passes.forEach(pass => {
@@ -567,10 +571,10 @@ export default function VisualsPage() {
   }
 
   const currentEvents = filteredEvents();
-  const shots = currentEvents.filter(e => e.event_type === 'Shot' || e.event_type === 'Goal');
-  const goals = currentEvents.filter(e => e.event_type === 'Goal');
-  const passes = currentEvents.filter(e => e.event_type === 'Pass');
-  const progressive = currentEvents.filter(e => e.is_progressive);
+  const shots = currentEvents.filter(e => e.eventType === 'Shot' || e.eventType === 'Goal');
+  const goals = currentEvents.filter(e => e.eventType === 'Goal');
+  const passes = currentEvents.filter(e => e.eventType === 'Pass');
+  const progressive = currentEvents.filter(e => e.isProgressive);
   const totalXg = shots.reduce((sum, s) => sum + (s.xg || 0), 0);
 
   return (
@@ -619,7 +623,7 @@ export default function VisualsPage() {
             <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Match</label>
             <select
               value={selectedMatch || ''}
-              onChange={(e) => setSelectedMatch(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => setSelectedMatch(e.target.value || null)}
               className="px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text min-w-[200px]"
             >
               <option value="">All Matches</option>
@@ -844,10 +848,10 @@ export default function VisualsPage() {
             <div className="space-y-2">
               {Object.entries(
                 shots.reduce((acc, s) => {
-                  const name = s.player_name || 'Unknown';
+                  const name = s.playerName || 'Unknown';
                   if (!acc[name]) acc[name] = { shots: 0, goals: 0, xg: 0 };
                   acc[name].shots++;
-                  if (s.event_type === 'Goal') acc[name].goals++;
+                  if (s.eventType === 'Goal') acc[name].goals++;
                   acc[name].xg += s.xg || 0;
                   return acc;
                 }, {} as Record<string, { shots: number; goals: number; xg: number }>)
@@ -869,10 +873,10 @@ export default function VisualsPage() {
             <div className="space-y-2">
               {Object.entries(
                 passes.reduce((acc, p) => {
-                  const name = p.player_name || 'Unknown';
+                  const name = p.playerName || 'Unknown';
                   if (!acc[name]) acc[name] = { total: 0, progressive: 0 };
                   acc[name].total++;
-                  if (p.is_progressive) acc[name].progressive++;
+                  if (p.isProgressive) acc[name].progressive++;
                   return acc;
                 }, {} as Record<string, { total: number; progressive: number }>)
               )
@@ -952,7 +956,7 @@ function StatCard({ value, label, color, subValue }: {
 function DataSummaryBar({ events, positions, selectedMatch, hasAnyEvents }: {
   events: UnifiedEvent[];
   positions: Position[];
-  selectedMatch: number | null;
+  selectedMatch: string | null;
   hasAnyEvents: boolean;
 }) {
   // Count events by source
@@ -963,7 +967,7 @@ function DataSummaryBar({ events, positions, selectedMatch, hasAnyEvents }: {
 
   // Count positions for selected match
   const matchPositions = selectedMatch
-    ? positions.filter(p => p.match_id === selectedMatch)
+    ? positions.filter(p => p.matchId === selectedMatch)
     : positions;
 
   const sourceLabels: Record<string, string> = {

@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import Layout from '@/components/Layout';
-import { highlightsAPI, clipsAPI, Highlight, VideoClip, HighlightClipInfo } from '@/lib/api';
+import { highlightsAPI, clipsAPI, videoProcessingAPI, Highlight, VideoClip, HighlightClipInfo } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
 
 function formatDuration(startTime: number, endTime: number): string {
@@ -15,20 +16,22 @@ function formatDuration(startTime: number, endTime: number): string {
 export default function HighlightEditorPage() {
   const router = useRouter();
   const { id } = router.query;
-  const { isAdmin, isCoach } = useAuth();
+  const { hasCapability } = usePermissions();
 
   const [highlight, setHighlight] = useState<Highlight | null>(null);
   const [availableClips, setAvailableClips] = useState<VideoClip[]>([]);
   const [loading, setLoading] = useState(true);
   const [rendering, setRendering] = useState(false);
   const [pollingStatus, setPollingStatus] = useState(false);
+  const [streamUrl, setStreamUrl] = useState<string>('');
+  const [clipThumbnailUrls, setClipThumbnailUrls] = useState<Record<string, string>>({});
 
   // Drag state
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
 
   // Add clips modal
   const [showAddModal, setShowAddModal] = useState(false);
-  const [selectedClipIds, setSelectedClipIds] = useState<Set<number>>(new Set());
+  const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (id) {
@@ -42,7 +45,7 @@ export default function HighlightEditorPage() {
 
     const interval = setInterval(async () => {
       try {
-        const status = await highlightsAPI.getStatus(highlight.id);
+        const status = await videoProcessingAPI.getHighlightStatus(Number(highlight.id));
         if (status.status === 'ready' || status.status === 'failed') {
           setPollingStatus(false);
           fetchData();
@@ -59,13 +62,13 @@ export default function HighlightEditorPage() {
     try {
       setLoading(true);
       const [highlightData, clipsData] = await Promise.all([
-        highlightsAPI.getOne(Number(id)),
+        highlightsAPI.getOne(String(id)),
         clipsAPI.getAll({ status: 'ready' }),
       ]);
       setHighlight(highlightData);
 
       // Filter out clips already in highlight
-      const existingClipIds = new Set(highlightData.clips?.map(c => c.clip_id) || []);
+      const existingClipIds = new Set(highlightData.clips?.map(c => c.clipId) || []);
       setAvailableClips(clipsData.filter(c => !existingClipIds.has(c.id)));
     } catch (error) {
       console.error('Error fetching highlight:', error);
@@ -75,6 +78,40 @@ export default function HighlightEditorPage() {
       setLoading(false);
     }
   }
+
+  // Load stream URL when highlight is ready
+  useEffect(() => {
+    if (highlight?.status === 'ready') {
+      highlightsAPI.getStreamUrl(highlight.id)
+        .then(url => setStreamUrl(url))
+        .catch(err => console.error('Error loading stream URL:', err));
+    }
+  }, [highlight?.id, highlight?.status]);
+
+  // Load clip thumbnail URLs
+  useEffect(() => {
+    async function loadClipThumbnails() {
+      const urls: Record<string, string> = {};
+      const allClipIds = [
+        ...(highlight?.clips?.map(c => c.clipId) || []),
+        ...availableClips.map(c => c.id),
+      ];
+      await Promise.all(
+        allClipIds.map(async (clipId) => {
+          try {
+            const url = await clipsAPI.getThumbnailUrl(clipId);
+            if (url) urls[clipId] = url;
+          } catch {
+            // ignore
+          }
+        })
+      );
+      setClipThumbnailUrls(urls);
+    }
+    if ((highlight?.clips && highlight.clips.length > 0) || availableClips.length > 0) {
+      loadClipThumbnails();
+    }
+  }, [highlight?.clips, availableClips]);
 
   const handleDragStart = (index: number) => {
     setDraggedIndex(index);
@@ -91,7 +128,7 @@ export default function HighlightEditorPage() {
 
     // Update order indices
     clips.forEach((clip, i) => {
-      clip.order_index = i;
+      clip.orderIndex = i;
     });
 
     setHighlight(prev => prev ? { ...prev, clips } : null);
@@ -101,7 +138,7 @@ export default function HighlightEditorPage() {
   const handleDragEnd = async () => {
     if (draggedIndex === null || !highlight) return;
 
-    const clipOrder = highlight.clips?.map(c => c.clip_id) || [];
+    const clipOrder = highlight.clips?.map(c => c.clipId) || [];
     try {
       await highlightsAPI.reorderClips(highlight.id, clipOrder);
     } catch (error) {
@@ -113,7 +150,7 @@ export default function HighlightEditorPage() {
     setDraggedIndex(null);
   };
 
-  async function handleRemoveClip(clipId: number) {
+  async function handleRemoveClip(clipId: string) {
     if (!highlight) return;
     try {
       await highlightsAPI.removeClip(highlight.id, clipId);
@@ -141,7 +178,7 @@ export default function HighlightEditorPage() {
     if (!highlight) return;
     try {
       setRendering(true);
-      await highlightsAPI.render(highlight.id);
+      await videoProcessingAPI.renderHighlight(Number(highlight.id));
       setPollingStatus(true);
       setHighlight(prev => prev ? { ...prev, status: 'processing' } : null);
     } catch (error) {
@@ -152,7 +189,7 @@ export default function HighlightEditorPage() {
     }
   }
 
-  function toggleClipSelection(clipId: number) {
+  function toggleClipSelection(clipId: string) {
     const newSelection = new Set(selectedClipIds);
     if (newSelection.has(clipId)) {
       newSelection.delete(clipId);
@@ -162,10 +199,10 @@ export default function HighlightEditorPage() {
     setSelectedClipIds(newSelection);
   }
 
-  const canManage = isAdmin || isCoach;
+  const canManage = hasCapability('manageHighlights');
   const totalDuration = highlight?.clips?.reduce((total, c) => {
     if (c.clip) {
-      return total + (c.clip.end_time - c.clip.start_time);
+      return total + (c.clip.endTime - c.clip.startTime);
     }
     return total;
   }, 0) || 0;
@@ -217,9 +254,9 @@ export default function HighlightEditorPage() {
             }`}>
               {highlight.status === 'processing' ? 'Rendering...' : highlight.status}
             </span>
-            {highlight.status === 'ready' && (
+            {highlight.status === 'ready' && streamUrl && (
               <a
-                href={highlightsAPI.getStreamUrl(highlight.id)}
+                href={streamUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg"
@@ -260,9 +297,9 @@ export default function HighlightEditorPage() {
               </div>
             ) : (
               <div className="space-y-2">
-                {highlight.clips.sort((a, b) => a.order_index - b.order_index).map((highlightClip, index) => (
+                {highlight.clips.sort((a, b) => a.orderIndex - b.orderIndex).map((highlightClip, index) => (
                   <div
-                    key={highlightClip.clip_id}
+                    key={highlightClip.clipId}
                     draggable={canManage}
                     onDragStart={() => handleDragStart(index)}
                     onDragOver={(e) => handleDragOver(e, index)}
@@ -287,9 +324,9 @@ export default function HighlightEditorPage() {
 
                     {/* Thumbnail */}
                     <div className="w-24 h-14 bg-gray-900 rounded overflow-hidden flex-shrink-0">
-                      {highlightClip.clip?.thumbnail_path ? (
+                      {clipThumbnailUrls[highlightClip.clipId] ? (
                         <img
-                          src={clipsAPI.getThumbnailUrl(highlightClip.clip_id)}
+                          src={clipThumbnailUrls[highlightClip.clipId]}
                           alt={highlightClip.clip?.title}
                           className="w-full h-full object-cover"
                         />
@@ -304,17 +341,17 @@ export default function HighlightEditorPage() {
 
                     {/* Info */}
                     <div className="flex-1 min-w-0">
-                      <h3 className="font-medium truncate">{highlightClip.clip?.title || `Clip ${highlightClip.clip_id}`}</h3>
+                      <h3 className="font-medium truncate">{highlightClip.clip?.title || `Clip ${highlightClip.clipId}`}</h3>
                       <div className="flex items-center gap-2 text-sm text-gray-500">
                         {highlightClip.clip && (
-                          <span>{formatDuration(highlightClip.clip.start_time, highlightClip.clip.end_time)}</span>
+                          <span>{formatDuration(highlightClip.clip.startTime, highlightClip.clip.endTime)}</span>
                         )}
-                        {highlightClip.clip?.player_name && (
-                          <span>| {highlightClip.clip.player_name}</span>
+                        {highlightClip.clip?.playerName && (
+                          <span>| {highlightClip.clip.playerName}</span>
                         )}
-                        {highlightClip.clip?.event_type && (
+                        {highlightClip.clip?.eventType && (
                           <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded text-xs">
-                            {highlightClip.clip.event_type}
+                            {highlightClip.clip.eventType}
                           </span>
                         )}
                       </div>
@@ -323,7 +360,7 @@ export default function HighlightEditorPage() {
                     {/* Remove button */}
                     {canManage && (
                       <button
-                        onClick={() => handleRemoveClip(highlightClip.clip_id)}
+                        onClick={() => handleRemoveClip(highlightClip.clipId)}
                         className="text-red-600 hover:text-red-800 p-2"
                       >
                         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -367,11 +404,11 @@ export default function HighlightEditorPage() {
             </div>
 
             {/* Preview Card */}
-            {highlight.status === 'ready' && (
+            {highlight.status === 'ready' && streamUrl && (
               <div className="bg-white rounded-lg shadow p-4">
                 <h2 className="text-lg font-semibold mb-4">Preview</h2>
                 <video
-                  src={highlightsAPI.getStreamUrl(highlight.id)}
+                  src={streamUrl}
                   controls
                   className="w-full rounded"
                 />
@@ -384,7 +421,7 @@ export default function HighlightEditorPage() {
               <dl className="space-y-2 text-sm">
                 <div>
                   <dt className="text-gray-500">Type</dt>
-                  <dd className="font-medium capitalize">{highlight.highlight_type}</dd>
+                  <dd className="font-medium capitalize">{highlight.highlightType}</dd>
                 </div>
                 <div>
                   <dt className="text-gray-500">Clips</dt>
@@ -432,9 +469,9 @@ export default function HighlightEditorPage() {
 
                       {/* Thumbnail */}
                       <div className="w-20 h-12 bg-gray-900 rounded overflow-hidden flex-shrink-0">
-                        {clip.thumbnail_path ? (
+                        {clipThumbnailUrls[clip.id] ? (
                           <img
-                            src={clipsAPI.getThumbnailUrl(clip.id)}
+                            src={clipThumbnailUrls[clip.id]}
                             alt={clip.title}
                             className="w-full h-full object-cover"
                           />
@@ -451,11 +488,11 @@ export default function HighlightEditorPage() {
                       <div className="flex-1 min-w-0">
                         <h3 className="font-medium truncate">{clip.title}</h3>
                         <div className="flex items-center gap-2 text-sm text-gray-500">
-                          <span>{formatDuration(clip.start_time, clip.end_time)}</span>
-                          {clip.player_name && <span>| {clip.player_name}</span>}
-                          {clip.event_type && (
+                          <span>{formatDuration(clip.startTime, clip.endTime)}</span>
+                          {clip.playerName && <span>| {clip.playerName}</span>}
+                          {clip.eventType && (
                             <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded text-xs">
-                              {clip.event_type}
+                              {clip.eventType}
                             </span>
                           )}
                         </div>

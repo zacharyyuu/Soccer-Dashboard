@@ -9,19 +9,19 @@ export default function StatsPage() {
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
-  const [selectedPlayer, setSelectedPlayer] = useState<number | null>(null);
-  const [selectedMatch, setSelectedMatch] = useState<number | null>(null);
+  const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
   const [formData, setFormData] = useState<Partial<PlayerStatsCreate>>({
-    minutes_played: 0,
+    minutesPlayed: 0,
     goals: 0,
     assists: 0,
     shots: 0,
-    shots_on_target: 0,
-    passes_completed: 0,
-    passes_attempted: 0,
+    shotsOnTarget: 0,
+    passesCompleted: 0,
+    passesAttempted: 0,
     tackles: 0,
-    tackles_won: 0,
-    distance_covered: 0,
+    tacklesWon: 0,
+    distanceCovered: 0,
     sprints: 0,
   });
 
@@ -54,8 +54,8 @@ export default function StatsPage() {
     }
     try {
       await statsAPI.create({
-        player_id: selectedPlayer,
-        match_id: selectedMatch,
+        playerId: selectedPlayer,
+        matchId: selectedMatch,
         ...formData,
       } as PlayerStatsCreate);
       setShowModal(false);
@@ -72,25 +72,25 @@ export default function StatsPage() {
     setSelectedPlayer(null);
     setSelectedMatch(null);
     setFormData({
-      minutes_played: 0,
+      minutesPlayed: 0,
       goals: 0,
       assists: 0,
       shots: 0,
-      shots_on_target: 0,
-      passes_completed: 0,
-      passes_attempted: 0,
+      shotsOnTarget: 0,
+      passesCompleted: 0,
+      passesAttempted: 0,
       tackles: 0,
-      tackles_won: 0,
-      distance_covered: 0,
+      tacklesWon: 0,
+      distanceCovered: 0,
       sprints: 0,
     });
   }
 
-  function getPlayerName(id: number) {
+  function getPlayerName(id: string) {
     return players.find(p => p.id === id)?.name || 'Unknown';
   }
 
-  function getMatchInfo(id: number) {
+  function getMatchInfo(id: string) {
     const match = matches.find(m => m.id === id);
     if (!match) return 'Unknown';
     return `${match.opponent} (${new Date(match.date).toLocaleDateString()})`;
@@ -98,7 +98,7 @@ export default function StatsPage() {
 
   // Aggregate stats by player for chart
   const playerAggregates = players.map(player => {
-    const playerStats = stats.filter(s => s.player_id === player.id);
+    const playerStats = stats.filter(s => s.playerId === player.id);
     return {
       name: player.name,
       goals: playerStats.reduce((sum, s) => sum + s.goals, 0),
@@ -186,26 +186,26 @@ export default function StatsPage() {
                     {stats.map((stat) => (
                       <tr key={stat.id} className="hover:bg-blaze-surface-light">
                         <td className="px-4 py-3 text-sm font-medium text-blaze-text">
-                          {getPlayerName(stat.player_id)}
+                          {getPlayerName(stat.playerId)}
                         </td>
                         <td className="px-4 py-3 text-sm text-blaze-text-secondary">
-                          {getMatchInfo(stat.match_id)}
+                          {getMatchInfo(stat.matchId)}
                         </td>
-                        <td className="px-4 py-3 text-sm text-center">{stat.minutes_played}</td>
+                        <td className="px-4 py-3 text-sm text-center">{stat.minutesPlayed}</td>
                         <td className="px-4 py-3 text-sm text-center font-medium text-blaze-green">{stat.goals}</td>
                         <td className="px-4 py-3 text-sm text-center font-medium text-blue-600">{stat.assists}</td>
                         <td className="px-4 py-3 text-sm text-center">
-                          {stat.shots_on_target}/{stat.shots}
+                          {stat.shotsOnTarget}/{stat.shots}
                         </td>
                         <td className="px-4 py-3 text-sm text-center">
-                          {stat.passes_attempted > 0
-                            ? `${Math.round((stat.passes_completed / stat.passes_attempted) * 100)}%`
+                          {stat.passesAttempted > 0
+                            ? `${Math.round((stat.passesCompleted / stat.passesAttempted) * 100)}%`
                             : '-'}
                         </td>
                         <td className="px-4 py-3 text-sm text-center">
-                          {stat.tackles_won}/{stat.tackles}
+                          {stat.tacklesWon}/{stat.tackles}
                         </td>
-                        <td className="px-4 py-3 text-sm text-center">{stat.distance_covered} km</td>
+                        <td className="px-4 py-3 text-sm text-center">{stat.distanceCovered} km</td>
                       </tr>
                     ))}
                   </tbody>
@@ -229,7 +229,7 @@ export default function StatsPage() {
                     <select
                       required
                       value={selectedPlayer || ''}
-                      onChange={(e) => setSelectedPlayer(Number(e.target.value))}
+                      onChange={(e) => setSelectedPlayer(e.target.value || null)}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     >
                       <option value="">Select player</option>
@@ -243,7 +243,7 @@ export default function StatsPage() {
                     <select
                       required
                       value={selectedMatch || ''}
-                      onChange={(e) => setSelectedMatch(Number(e.target.value))}
+                      onChange={(e) => setSelectedMatch(e.target.value || null)}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     >
                       <option value="">Select match</option>
@@ -263,8 +263,8 @@ export default function StatsPage() {
                       type="number"
                       min="0"
                       max="120"
-                      value={formData.minutes_played}
-                      onChange={(e) => setFormData({ ...formData, minutes_played: Number(e.target.value) })}
+                      value={formData.minutesPlayed}
+                      onChange={(e) => setFormData({ ...formData, minutesPlayed: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     />
                   </div>
@@ -306,8 +306,8 @@ export default function StatsPage() {
                     <input
                       type="number"
                       min="0"
-                      value={formData.shots_on_target}
-                      onChange={(e) => setFormData({ ...formData, shots_on_target: Number(e.target.value) })}
+                      value={formData.shotsOnTarget}
+                      onChange={(e) => setFormData({ ...formData, shotsOnTarget: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     />
                   </div>
@@ -319,8 +319,8 @@ export default function StatsPage() {
                     <input
                       type="number"
                       min="0"
-                      value={formData.passes_completed}
-                      onChange={(e) => setFormData({ ...formData, passes_completed: Number(e.target.value) })}
+                      value={formData.passesCompleted}
+                      onChange={(e) => setFormData({ ...formData, passesCompleted: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     />
                   </div>
@@ -329,8 +329,8 @@ export default function StatsPage() {
                     <input
                       type="number"
                       min="0"
-                      value={formData.passes_attempted}
-                      onChange={(e) => setFormData({ ...formData, passes_attempted: Number(e.target.value) })}
+                      value={formData.passesAttempted}
+                      onChange={(e) => setFormData({ ...formData, passesAttempted: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     />
                   </div>
@@ -352,8 +352,8 @@ export default function StatsPage() {
                     <input
                       type="number"
                       min="0"
-                      value={formData.tackles_won}
-                      onChange={(e) => setFormData({ ...formData, tackles_won: Number(e.target.value) })}
+                      value={formData.tacklesWon}
+                      onChange={(e) => setFormData({ ...formData, tacklesWon: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     />
                   </div>
@@ -366,8 +366,8 @@ export default function StatsPage() {
                       type="number"
                       min="0"
                       step="0.1"
-                      value={formData.distance_covered}
-                      onChange={(e) => setFormData({ ...formData, distance_covered: Number(e.target.value) })}
+                      value={formData.distanceCovered}
+                      onChange={(e) => setFormData({ ...formData, distanceCovered: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
                     />
                   </div>

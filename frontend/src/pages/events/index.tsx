@@ -1,8 +1,8 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
-import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, Edit3, AlertTriangle, FileText, Loader2, Database } from 'lucide-react';
-import { matchesAPI, chatAPI, videosAPI, clipsAPI, unifiedEventsAPI, Match, UnifiedEvent, ConversationResponse, ParticipantInfo, MatchVideo, ImportResult, SourceFormat } from '@/lib/api';
+import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, Edit3, AlertTriangle, FileText, Loader2, Database, BarChart3, Plus, ChevronDown, ChevronUp, Star, Eye } from 'lucide-react';
+import { matchesAPI, chatAPI, videosAPI, clipsAPI, highlightsAPI, unifiedEventsAPI, pipelineAPI, videoProcessingAPI, statsAPI, playersAPI, Match, MatchCreate, UnifiedEvent, UnifiedEventCreate, Conversation, ParticipantInfo, MatchVideo, VideoClip, Highlight, ImportResult, SourceFormat, isProgressiveAction, Player, PlayerStatsCreate, UploadProgress } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
 // WhatsApp icon component
@@ -17,10 +17,10 @@ function WhatsAppIcon({ className }: { className?: string }) {
 
 interface Event {
   id: string;
-  match_id: number;
+  matchId: string;
   team: string;
   player: string;
-  event_type: string;
+  eventType: string;
   mins: number;
   secs: number;
   outcome: string | null;
@@ -33,28 +33,28 @@ interface Event {
 function fromUnified(e: UnifiedEvent): Event {
   return {
     id: e.id,
-    match_id: e.match_id,
+    matchId: e.matchId,
     team: e.team,
-    player: e.player_name || 'Unknown',
-    event_type: e.event_type,
+    player: e.playerName || 'Unknown',
+    eventType: e.eventType,
     mins: Math.floor(e.timestamp / 60),
     secs: Math.floor(e.timestamp % 60),
     outcome: e.outcome || null,
     x: e.x,
     y: e.y,
-    x2: e.end_x ?? null,
-    y2: e.end_y ?? null,
+    x2: e.endX ?? null,
+    y2: e.endY ?? null,
   };
 }
 
 export default function EventsPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, authMode, isLoading, isAuthenticated } = useAuth();
   const [events, setEvents] = useState<Event[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [filters, setFilters] = useState({ team: '', player: '', event_types: [] as string[], match_id: '' });
+  const [filters, setFilters] = useState({ team: '', player: '', eventTypes: [] as string[], matchId: '' });
   const [showEventTypeDropdown, setShowEventTypeDropdown] = useState(false);
   const [players, setPlayers] = useState<string[]>([]);
   const [eventTypes, setEventTypes] = useState<string[]>([]);
@@ -68,32 +68,71 @@ export default function EventsPage() {
   // Share to chat state
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareEvents, setShareEvents] = useState<Event[]>([]);
-  const [conversations, setConversations] = useState<ConversationResponse[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [chatUsers, setChatUsers] = useState<ParticipantInfo[]>([]);
   const [shareMessage, setShareMessage] = useState('');
   const [sharing, setSharing] = useState(false);
-  const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [showNewChatOption, setShowNewChatOption] = useState(false);
-  const [selectedNewChatUser, setSelectedNewChatUser] = useState<number | null>(null);
+  const [selectedNewChatUser, setSelectedNewChatUser] = useState<string | null>(null);
   const [shareTarget, setShareTarget] = useState<'app' | 'whatsapp'>('app');
 
   // Create clips state
   const [showCreateClipsModal, setShowCreateClipsModal] = useState(false);
   const [videos, setVideos] = useState<MatchVideo[]>([]);
-  const [selectedVideoId, setSelectedVideoId] = useState<number | null>(null);
+  const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const [creatingClips, setCreatingClips] = useState(false);
   const [clipPadding, setClipPadding] = useState({ before: 5, after: 10 });
 
+  // Match Video panel state
+  const [matchVideo, setMatchVideo] = useState<MatchVideo | null>(null);
+  const [videoStreamUrl, setVideoStreamUrl] = useState<string | null>(null);
+  const [videoUploading, setVideoUploading] = useState(false);
+  const [videoUploadProgress, setVideoUploadProgress] = useState<UploadProgress | null>(null);
+  const [videoPanelOpen, setVideoPanelOpen] = useState(true);
+  const videoPlayerRef = useRef<HTMLVideoElement>(null);
+  const videoFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Clip Action modal state (shown after clip creation)
+  const [showClipActionModal, setShowClipActionModal] = useState(false);
+  const [createdClipIds, setCreatedClipIds] = useState<string[]>([]);
+  const [createdClipVideoId, setCreatedClipVideoId] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const taggerFileInputRef = useRef<HTMLInputElement>(null);
+  const [taggerImporting, setTaggerImporting] = useState(false);
+  const [generatingStats, setGeneratingStats] = useState(false);
+  const [showNewMatch, setShowNewMatch] = useState(false);
+  const [newMatch, setNewMatch] = useState({ opponent: '', team: '', date: new Date().toISOString().split('T')[0], venue: '', matchId: '' });
   const eventTypeDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    if (!isLoading && isAuthenticated) fetchData();
+  }, [isLoading, isAuthenticated]);
 
   useEffect(() => {
-    fetchEvents();
-  }, [filters]);
+    if (!isLoading && isAuthenticated) fetchEvents();
+  }, [filters, isLoading, isAuthenticated]);
+
+  // Auto-detect match video when matchId or videos change
+  useEffect(() => {
+    if (filters.matchId && videos.length > 0) {
+      const found = videos.find(v => v.matchId === filters.matchId);
+      if (found) {
+        setMatchVideo(found);
+        // Load stream URL
+        videosAPI.getStreamUrl(found.id).then(url => {
+          setVideoStreamUrl(url);
+        }).catch(() => setVideoStreamUrl(null));
+      } else {
+        setMatchVideo(null);
+        setVideoStreamUrl(null);
+      }
+    } else {
+      setMatchVideo(null);
+      setVideoStreamUrl(null);
+    }
+  }, [filters.matchId, videos]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -109,7 +148,7 @@ export default function EventsPage() {
   async function fetchData() {
     try {
       const [rawEvents, matchesData, videosData] = await Promise.all([
-        unifiedEventsAPI.getAll({ limit: 5000 }),
+        unifiedEventsAPI.getAllFlat(),
         matchesAPI.getAll(),
         videosAPI.getAll(),
       ]);
@@ -119,7 +158,7 @@ export default function EventsPage() {
 
       // Extract unique players and event types from the data
       const playerSet = new Set(converted.map(e => e.player).filter(p => p !== 'Unknown'));
-      const typeSet = new Set(converted.map(e => e.event_type));
+      const typeSet = new Set(converted.map(e => e.eventType));
       setPlayers(Array.from(playerSet).sort());
       setEventTypes(Array.from(typeSet).sort());
       setMatches(matchesData);
@@ -133,17 +172,17 @@ export default function EventsPage() {
 
   async function fetchEvents() {
     try {
-      const apiFilters: { team?: string; player_name?: string; match_id?: number; limit: number } = { limit: 5000 };
+      const apiFilters: { team?: string; playerName?: string; matchId?: string } = {};
       if (filters.team) apiFilters.team = filters.team;
-      if (filters.player) apiFilters.player_name = filters.player;
-      if (filters.match_id) apiFilters.match_id = Number(filters.match_id);
+      if (filters.player) apiFilters.playerName = filters.player;
+      if (filters.matchId) apiFilters.matchId = filters.matchId;
 
-      const rawEvents = await unifiedEventsAPI.getAll(apiFilters);
+      const rawEvents = await unifiedEventsAPI.getAllFlat(apiFilters);
       let converted = rawEvents.map(fromUnified);
 
       // Filter by event types client-side if any are selected
-      if (filters.event_types.length > 0) {
-        converted = converted.filter(e => filters.event_types.includes(e.event_type));
+      if (filters.eventTypes.length > 0) {
+        converted = converted.filter(e => filters.eventTypes.includes(e.eventType));
       }
 
       setEvents(converted);
@@ -155,9 +194,9 @@ export default function EventsPage() {
   function toggleEventType(eventType: string) {
     setFilters(prev => ({
       ...prev,
-      event_types: prev.event_types.includes(eventType)
-        ? prev.event_types.filter(t => t !== eventType)
-        : [...prev.event_types, eventType]
+      eventTypes: prev.eventTypes.includes(eventType)
+        ? prev.eventTypes.filter(t => t !== eventType)
+        : [...prev.eventTypes, eventType]
     }));
   }
 
@@ -167,8 +206,8 @@ export default function EventsPage() {
 
     setUploading(true);
     try {
-      const matchId = filters.match_id ? Number(filters.match_id) : undefined;
-      const result = await unifiedEventsAPI.importPipelineData(file, 'unified', matchId);
+      const matchId = filters.matchId || undefined;
+      const result = await pipelineAPI.importPipelineData(file, 'unified', matchId ? Number(matchId) : undefined);
       alert(`Imported ${result.imported} events`);
       fetchData();
     } catch (error) {
@@ -177,6 +216,297 @@ export default function EventsPage() {
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function handleTaggerCSVImport(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setTaggerImporting(true);
+    try {
+      const text = await file.text();
+      const lines = text.trim().split('\n');
+      if (lines.length < 2) { alert('CSV file is empty'); return; }
+
+      const headers = lines[0].split(',').map(h => h.trim());
+
+      // Auto-detect match_id from CSV (tagger includes it per row)
+      const matchIdColIdx = headers.indexOf('match_id');
+      let matchId = filters.matchId || '';
+      if (!matchId && matchIdColIdx >= 0) {
+        // Read match_id from the first data row
+        const firstRow = lines[1].split(',').map(v => v.trim());
+        matchId = firstRow[matchIdColIdx] || '';
+      }
+
+      // If we have a match ID from CSV, ensure the match doc exists in Firestore
+      if (matchId && matchIdColIdx >= 0) {
+        const exists = await matchesAPI.exists(matchId);
+        if (!exists) {
+          // Extract team/opponent info from CSV rows if available
+          const firstRow = lines[1].split(',').map(v => v.trim());
+          const teamIdx = headers.indexOf('team');
+          const team = teamIdx >= 0 ? firstRow[teamIdx] : '';
+          await matchesAPI.createWithId(matchId, {
+            opponent: 'Unknown Opponent',
+            team: team,
+            date: new Date().toISOString().split('T')[0],
+          });
+          // Refresh matches list
+          const updatedMatches = await matchesAPI.getAll();
+          setMatches(updatedMatches);
+          setFilters(prev => ({ ...prev, matchId }));
+        } else if (!filters.matchId) {
+          // Match exists but wasn't selected — auto-select it
+          setFilters(prev => ({ ...prev, matchId }));
+        }
+      }
+
+      // Map tagger event types to dashboard unified event types
+      const TYPE_MAP: Record<string, { eventType: string; mapOutcome: (o: string) => { outcome: string | null; subType: string | null; eventType?: string } }> = {
+        PASS: { eventType: 'Pass', mapOutcome: (o) => ({ outcome: o === 'Complete' || o === 'Key Pass' ? 'Success' : o === 'Incomplete' ? 'Failure' : null, subType: o === 'Key Pass' ? 'Key Pass' : null }) },
+        DRB: { eventType: 'Dribble', mapOutcome: (o) => ({ outcome: o === 'Success' ? 'Success' : o === 'Unsuccessful' ? 'Failure' : null, subType: null }) },
+        SHOT: { eventType: 'Shot', mapOutcome: (o) => {
+          if (o === 'Goal') return { outcome: 'Goal', subType: null, eventType: 'Goal' };
+          const map: Record<string, string> = { 'On Target': 'On Target', 'Off Target': 'Off Target', 'Blocked': 'Blocked', 'Saved': 'Saved' };
+          return { outcome: map[o] || null, subType: null };
+        }},
+        DUEL: { eventType: 'Ground Duel', mapOutcome: (o) => ({ outcome: o === 'Won' ? 'Won' : 'Lost', subType: null }) },
+        TKL: { eventType: 'Tackle', mapOutcome: (o) => ({ outcome: o === 'Won' ? 'Won' : 'Lost', subType: null }) },
+        INT: { eventType: 'Interception', mapOutcome: () => ({ outcome: 'Success', subType: null }) },
+        CLR: { eventType: 'Clearance', mapOutcome: () => ({ outcome: 'Success', subType: null }) },
+        OFS: { eventType: 'Offside', mapOutcome: () => ({ outcome: null, subType: null }) },
+        CROSS: { eventType: 'Cross', mapOutcome: (o) => ({ outcome: o === 'Complete' ? 'Success' : o === 'Incomplete' ? 'Failure' : o === 'Blocked' ? 'Blocked' : null, subType: null }) },
+        FOUL: { eventType: 'Foul Committed', mapOutcome: (o) => ({ outcome: null, subType: null, eventType: o === 'Won' ? 'Foul Won' : 'Foul Committed' }) },
+        GOAL: { eventType: 'Goal', mapOutcome: (o) => ({ outcome: 'Goal', subType: o || null }) },
+        ASSIST: { eventType: 'Pass', mapOutcome: (o) => ({ outcome: 'Success', subType: o || null }) },
+        YC: { eventType: 'Yellow Card', mapOutcome: (o) => ({ outcome: null, subType: o || null }) },
+        RC: { eventType: 'Red Card', mapOutcome: (o) => ({ outcome: null, subType: o || null }) },
+        SUB: { eventType: 'Substitution', mapOutcome: (o) => ({ outcome: null, subType: o || null }) },
+        SET: { eventType: 'Free Kick', mapOutcome: (o) => {
+          const isSuccess = o?.includes('Success');
+          const outcome = isSuccess ? 'Success' : 'Failure';
+          if (o?.startsWith('Throw In')) return { outcome, subType: null, eventType: 'Throw In' };
+          if (o?.startsWith('Corner')) return { outcome, subType: null, eventType: 'Corner' };
+          return { outcome, subType: null, eventType: 'Free Kick' };
+        }},
+      };
+
+      const events: UnifiedEventCreate[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const values = lines[i].split(',').map(v => v.trim());
+        const row: Record<string, string> = {};
+        headers.forEach((h, idx) => { row[h] = values[idx] || ''; });
+
+        const taggerType = row['type'] || '';
+        const taggerOutcome = row['outcome'] || '';
+        const mapping = TYPE_MAP[taggerType];
+        if (!mapping) continue;
+
+        const mapped = mapping.mapOutcome(taggerOutcome);
+        const finalEventType = mapped.eventType || mapping.eventType;
+        const x = parseFloat(row['start_x']) || 0;
+        const y = parseFloat(row['start_y']) || 0;
+        const endX = parseFloat(row['end_x']) || null;
+        const endY = parseFloat(row['end_y']) || null;
+        const minute = parseInt(row['minute']) || 0;
+        const second = parseInt(row['second']) || 0;
+
+        events.push({
+          matchId: matchId,
+          timestamp: minute * 60 + second,
+          period: parseInt(row['half']) || 1,
+          team: row['team'] || '',
+          eventType: finalEventType as any,
+          x,
+          y,
+          source: 'manual',
+          playerName: row['player_name'] || null,
+          endX,
+          endY,
+          outcome: (mapped.outcome as any) || null,
+          subType: mapped.subType || null,
+          isProgressive: endX != null && endY != null ? isProgressiveAction(x, y, endX, endY) : false,
+          confidence: 1.0,
+        });
+      }
+
+      if (events.length === 0) { alert('No valid events found in CSV'); return; }
+
+      const result = await unifiedEventsAPI.createBulk(events);
+      fetchData();
+
+      if (matchId && result.created > 0) {
+        const generateNow = confirm(
+          `Imported ${result.created} events from tagger CSV.${result.errors.length > 0 ? ` ${result.errors.length} batch errors.` : ''}\n\nGenerate player stats for Team Stats and Personal Stats pages?`
+        );
+        if (generateNow) {
+          await generateStatsFromEvents(matchId);
+        }
+      } else {
+        alert(`Imported ${result.created} events from tagger CSV.${result.errors.length > 0 ? ` ${result.errors.length} batch errors.` : ''}${!matchId ? '\n\nTip: Select a match in filters first, then use "Generate Stats" to create player stats.' : ''}`);
+      }
+    } catch (error) {
+      console.error('Tagger CSV import failed:', error);
+      alert('Failed to import tagger CSV: ' + (error as Error).message);
+    } finally {
+      setTaggerImporting(false);
+      if (taggerFileInputRef.current) taggerFileInputRef.current.value = '';
+    }
+  }
+
+  async function generateStatsFromEvents(matchId: string) {
+    setGeneratingStats(true);
+    try {
+      // 1. Fetch all events for this match
+      const allEvents = await unifiedEventsAPI.getAllFlat({ matchId });
+      if (allEvents.length === 0) { alert('No events found for this match.'); return; }
+
+      // 2. Load all players for name matching
+      const allPlayers = await playersAPI.getAll();
+      const playerNameMap = new Map<string, Player>();
+      allPlayers.forEach(p => playerNameMap.set(p.name.toLowerCase().trim(), p));
+
+      // 3. Group events by playerName
+      const playerEventsMap = new Map<string, UnifiedEvent[]>();
+      allEvents.forEach(e => {
+        const name = (e.playerName || '').trim();
+        if (!name) return;
+        if (!playerEventsMap.has(name)) playerEventsMap.set(name, []);
+        playerEventsMap.get(name)!.push(e);
+      });
+
+      if (playerEventsMap.size === 0) { alert('No events with player names found.'); return; }
+
+      // 4. Check for existing stats and ask to replace
+      const existingStats = await statsAPI.getAll({ matchId });
+      if (existingStats.length > 0) {
+        if (!confirm(`${existingStats.length} player stats already exist for this match. Replace them?`)) return;
+        for (const s of existingStats) await statsAPI.delete(s.id);
+      }
+
+      // 5. For each player, resolve ID and aggregate stats
+      const ASSIST_SUBTYPES = ['Through Ball', 'Cross', 'Set Piece', 'Other'];
+      let created = 0;
+      const newPlayers: string[] = [];
+      const entries = Array.from(playerEventsMap.entries());
+
+      for (const [playerName, pEvents] of entries) {
+        // Find or create player
+        let player = playerNameMap.get(playerName.toLowerCase().trim());
+        if (!player) {
+          player = await playersAPI.create({ name: playerName });
+          playerNameMap.set(playerName.toLowerCase().trim(), player);
+          newPlayers.push(playerName);
+        }
+
+        // Generate stats for full match (half: null) and each half
+        const periods: (number | null)[] = [null, 1, 2];
+        for (const period of periods) {
+          const filtered: UnifiedEvent[] = period === null ? pEvents : pEvents.filter((e: UnifiedEvent) => e.period === period);
+          if (filtered.length === 0) continue;
+
+          const passes = filtered.filter((e: UnifiedEvent) => e.eventType === 'Pass');
+          const crosses = filtered.filter((e: UnifiedEvent) => e.eventType === 'Cross');
+          const shots = filtered.filter((e: UnifiedEvent) => e.eventType === 'Shot');
+          const goals = filtered.filter((e: UnifiedEvent) => e.eventType === 'Goal');
+          const dribbles = filtered.filter((e: UnifiedEvent) => e.eventType === 'Dribble');
+          const duels = filtered.filter((e: UnifiedEvent) => e.eventType === 'Ground Duel');
+          const tackles = filtered.filter((e: UnifiedEvent) => e.eventType === 'Tackle');
+          const interceptions = filtered.filter((e: UnifiedEvent) => e.eventType === 'Interception');
+          const clearances = filtered.filter((e: UnifiedEvent) => e.eventType === 'Clearance');
+          const foulsCommitted = filtered.filter((e: UnifiedEvent) => e.eventType === 'Foul Committed');
+          const foulsWon = filtered.filter((e: UnifiedEvent) => e.eventType === 'Foul Won');
+          const yellowCards = filtered.filter((e: UnifiedEvent) => e.eventType === 'Yellow Card');
+          const redCards = filtered.filter((e: UnifiedEvent) => e.eventType === 'Red Card');
+
+          // Long passes: distance > 25 in StatsBomb coords (~30m)
+          const longPasses = passes.filter((e: UnifiedEvent) => {
+            if (e.endX == null || e.endY == null) return false;
+            const dx = e.endX - e.x;
+            const dy = e.endY - e.y;
+            return Math.sqrt(dx * dx + dy * dy) > 25;
+          });
+
+          // Final third passes: endX >= 80 (last 1/3 of 120)
+          const finalThirdPasses = passes.filter((e: UnifiedEvent) => e.endX != null && e.endX >= 80);
+
+          await statsAPI.create({
+            playerId: player.id,
+            matchId,
+            half: period,
+            goals: goals.length,
+            assists: passes.filter((e: UnifiedEvent) => e.subType != null && ASSIST_SUBTYPES.includes(e.subType)).length,
+            shots: shots.length + goals.length,
+            shotsOnTarget: shots.filter((e: UnifiedEvent) => e.outcome === 'On Target' || e.outcome === 'Saved').length + goals.length,
+            passesCompleted: passes.filter((e: UnifiedEvent) => e.outcome === 'Success').length,
+            passesAttempted: passes.length,
+            longPassesCompleted: longPasses.filter((e: UnifiedEvent) => e.outcome === 'Success').length,
+            longPassesAttempted: longPasses.length,
+            crossesCompleted: crosses.filter((e: UnifiedEvent) => e.outcome === 'Success').length,
+            crossesAttempted: crosses.length,
+            passesFinalThirdCompleted: finalThirdPasses.filter((e: UnifiedEvent) => e.outcome === 'Success').length,
+            passesFinalThirdAttempted: finalThirdPasses.length,
+            dribblesCompleted: dribbles.filter((e: UnifiedEvent) => e.outcome === 'Success').length,
+            dribblesAttempted: dribbles.length,
+            duelsWon: duels.filter((e: UnifiedEvent) => e.outcome === 'Won').length,
+            duelsTotal: duels.length,
+            interceptions: interceptions.length,
+            clearances: clearances.length,
+            tackles: tackles.length,
+            tacklesWon: tackles.filter((e: UnifiedEvent) => e.outcome === 'Won').length,
+            fouls: foulsCommitted.length,
+            foulsSuffered: foulsWon.length,
+            yellowCards: yellowCards.length,
+            redCards: redCards.length,
+          });
+          created++;
+        }
+      }
+
+      const msg = [`Generated ${created} stat records for ${playerEventsMap.size} players.`];
+      if (newPlayers.length > 0) {
+        msg.push(`Created ${newPlayers.length} new player(s): ${newPlayers.join(', ')}`);
+      }
+      msg.push('View results on Team Stats and Personal Stats pages.');
+      alert(msg.join('\n'));
+    } catch (error) {
+      console.error('Failed to generate stats:', error);
+      alert('Failed to generate stats: ' + (error as Error).message);
+    } finally {
+      setGeneratingStats(false);
+    }
+  }
+
+  async function handleCreateMatch() {
+    if (!newMatch.opponent.trim()) { alert('Opponent is required'); return; }
+    try {
+      const matchData = {
+        opponent: newMatch.opponent.trim(),
+        team: newMatch.team.trim(),
+        date: newMatch.date,
+        venue: newMatch.venue.trim() || undefined,
+      };
+      let created: Match;
+      if (newMatch.matchId.trim()) {
+        // Use the specific match ID (e.g. from tagger)
+        const id = newMatch.matchId.trim();
+        const exists = await matchesAPI.exists(id);
+        if (exists) {
+          alert('A match with this ID already exists. Select it from the dropdown instead.');
+          return;
+        }
+        created = await matchesAPI.createWithId(id, matchData);
+      } else {
+        created = await matchesAPI.create(matchData);
+      }
+      setMatches(prev => [created, ...prev]);
+      setFilters(prev => ({ ...prev, matchId: created.id }));
+      setShowNewMatch(false);
+      setNewMatch({ opponent: '', team: '', date: new Date().toISOString().split('T')[0], venue: '', matchId: '' });
+    } catch (error) {
+      alert('Failed to create match: ' + (error as Error).message);
     }
   }
 
@@ -213,8 +543,49 @@ export default function EventsPage() {
     return colors[eventType] || 'bg-blaze-surface-light text-blaze-text-secondary';
   }
 
+  async function handleVideoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !filters.matchId) return;
+
+    setVideoUploading(true);
+    setVideoUploadProgress({ phase: 'initializing', progress: 0, message: 'Starting upload...' });
+
+    try {
+      const match = matches.find(m => m.id === filters.matchId);
+      const title = match ? `vs ${match.opponent}` : file.name;
+
+      const uploaded = await videosAPI.upload(
+        file,
+        title,
+        filters.matchId,
+        user?.id || 'unknown',
+        (progress) => setVideoUploadProgress(progress),
+      );
+
+      // Update videos list and set as current match video
+      setVideos(prev => [uploaded, ...prev]);
+      setMatchVideo(uploaded);
+
+      // Load stream URL
+      const url = await videosAPI.getStreamUrl(uploaded.id);
+      setVideoStreamUrl(url);
+    } catch (error) {
+      console.error('Video upload failed:', error);
+      alert('Failed to upload video: ' + (error as Error).message);
+    } finally {
+      setVideoUploading(false);
+      setVideoUploadProgress(null);
+      if (videoFileInputRef.current) videoFileInputRef.current.value = '';
+    }
+  }
+
   function seekToEvent(event: Event) {
     setSelectedEvent(event);
+    // Seek video player to event timestamp
+    if (videoPlayerRef.current && videoStreamUrl) {
+      const time = event.mins * 60 + event.secs;
+      videoPlayerRef.current.currentTime = time;
+    }
   }
 
   // Multi-select functions
@@ -267,7 +638,7 @@ export default function EventsPage() {
     if (target === 'app') {
       try {
         const [convos, users] = await Promise.all([
-          chatAPI.getConversations(),
+          chatAPI.getConversations(user?.id || ''),
           chatAPI.getChatUsers(),
         ]);
         setConversations(convos);
@@ -284,8 +655,8 @@ export default function EventsPage() {
     message += `🎬 Match Clips (${shareEvents.length}):\n\n`;
 
     shareEvents.forEach((event, index) => {
-      const match = matches.find(m => m.id === event.match_id);
-      message += `${index + 1}. ${event.event_type} by ${event.player} (${event.mins}')\n`;
+      const match = matches.find(m => String(m.id) === event.matchId);
+      message += `${index + 1}. ${event.eventType} by ${event.player} (${event.mins}')\n`;
       if (match) {
         message += `   📅 vs ${match.opponent}\n`;
       }
@@ -313,19 +684,19 @@ export default function EventsPage() {
     const eventData = eventsToSend.map(e => ({
       id: e.id,
       player: e.player,
-      event_type: e.event_type,
+      eventType: e.eventType,
       mins: e.mins,
       secs: e.secs,
       team: e.team,
-      match_id: e.match_id,
+      matchId: e.matchId,
     }));
     localStorage.setItem('eventsForVideoEditor', JSON.stringify(eventData));
 
-    // Find the best matching video (same match_id or first available)
-    const matchIds = [...new Set(eventsToSend.map(e => e.match_id).filter(Boolean))];
+    // Find the best matching video (same matchId or first available)
+    const matchIds = Array.from(new Set(eventsToSend.map(e => e.matchId).filter(Boolean)));
     let targetVideo = videos[0];
     if (matchIds.length === 1) {
-      const matchVideo = videos.find(v => v.match_id === matchIds[0]);
+      const matchVideo = videos.find(v => String(v.matchId) === matchIds[0]);
       if (matchVideo) targetVideo = matchVideo;
     }
 
@@ -333,24 +704,27 @@ export default function EventsPage() {
     router.push(`/videos/${targetVideo.id}?events=imported`);
   }
 
-  // Open create clips modal
+  // Open create clips modal — auto-select matchVideo if present
   function openCreateClipsModal() {
     const selected = getSelectedEventsArray();
     if (selected.length === 0) return;
 
-    // Pre-select video if events have a common match_id
-    const matchIds = [...new Set(selected.map(e => e.match_id).filter(Boolean))];
-    if (matchIds.length === 1) {
-      const matchVideo = videos.find(v => v.match_id === matchIds[0]);
-      if (matchVideo) {
-        setSelectedVideoId(matchVideo.id);
+    // Auto-select match video if available
+    if (matchVideo) {
+      setSelectedVideoId(matchVideo.id);
+    } else {
+      // Pre-select video if events have a common matchId
+      const matchIds = Array.from(new Set(selected.map(e => e.matchId).filter(Boolean)));
+      if (matchIds.length === 1) {
+        const mv = videos.find(v => v.matchId === matchIds[0]);
+        if (mv) setSelectedVideoId(mv.id);
       }
     }
 
     setShowCreateClipsModal(true);
   }
 
-  // Create clips from selected events
+  // Create clips from selected events using clipsAPI.create() (no FFmpeg needed)
   async function handleCreateClips() {
     if (!selectedVideoId || selectedEvents.size === 0) return;
 
@@ -358,31 +732,34 @@ export default function EventsPage() {
     setCreatingClips(true);
 
     try {
-      let created = 0;
+      const clipIds: string[] = [];
       for (const event of selected) {
         try {
-          await clipsAPI.createFromEvent({
-            video_id: selectedVideoId,
-            event_id: 0,  // Unified events use UUID strings; clip table expects int
-            event_type: event.event_type,
-            event_minute: event.mins,
-            player_name: event.player,
-            title: `${event.event_type} - ${event.player} (${event.mins}')`,
-            padding_before: clipPadding.before,
-            padding_after: clipPadding.after,
+          const startTime = Math.max(0, (event.mins * 60 + event.secs) - clipPadding.before);
+          const endTime = (event.mins * 60 + event.secs) + clipPadding.after;
+
+          const clip = await clipsAPI.create({
+            videoId: selectedVideoId,
+            title: `${event.eventType} - ${event.player} (${event.mins}')`,
+            startTime,
+            endTime,
+            eventId: event.id,
+            playerName: event.player,
+            eventType: event.eventType,
           });
-          created++;
+          clipIds.push(clip.id);
         } catch (error) {
           console.error(`Failed to create clip for event ${event.id}:`, error);
         }
       }
 
       setShowCreateClipsModal(false);
-      exitSelectionMode();
 
-      if (created > 0) {
-        // Navigate to clips page filtered by the video
-        router.push(`/clips?video_id=${selectedVideoId}`);
+      if (clipIds.length > 0) {
+        // Show clip action modal
+        setCreatedClipIds(clipIds);
+        setCreatedClipVideoId(selectedVideoId);
+        setShowClipActionModal(true);
       } else {
         alert('Failed to create clips');
       }
@@ -410,9 +787,11 @@ export default function EventsPage() {
 
       // Create new conversation if needed
       if (!conversationId && selectedNewChatUser) {
-        const newConv = await chatAPI.createConversation({
-          participant_ids: [selectedNewChatUser],
-        });
+        const newConv = await chatAPI.createConversation(
+          { participantIds: [selectedNewChatUser] },
+          user?.id || '',
+          user?.name || user?.email || 'Unknown',
+        );
         conversationId = newConv.id;
       }
 
@@ -423,16 +802,21 @@ export default function EventsPage() {
         const isFirst = event === shareEvents[0];
         const content = isFirst && shareMessage
           ? shareMessage
-          : `${event.event_type} by ${event.player} at ${event.mins}'`;
+          : `${event.eventType} by ${event.player} at ${event.mins}'`;
 
-        await chatAPI.sendMessage(conversationId, {
-          content,
-          event_id: 0,  // Unified events use UUID strings; chat API expects number
-          event_type: event.event_type,
-          event_player: event.player,
-          event_minute: event.mins,
-          match_id: event.match_id || undefined,
-        });
+        await chatAPI.sendMessage(
+          conversationId,
+          {
+            content,
+            eventRef: '',  // Unified events use UUID strings
+            eventType: event.eventType,
+            eventPlayer: event.player,
+            eventMinute: event.mins,
+            matchId: event.matchId || undefined,
+          },
+          user?.id || '',
+          user?.name || user?.email || 'Unknown',
+        );
       }
 
       setShowShareModal(false);
@@ -473,6 +857,13 @@ export default function EventsPage() {
             onChange={handleFileUpload}
             className="hidden"
           />
+          <input
+            ref={taggerFileInputRef}
+            type="file"
+            accept=".csv"
+            onChange={handleTaggerCSVImport}
+            className="hidden"
+          />
           {events.length > 0 && !selectionMode && (
             <button
               onClick={() => setSelectionMode(true)}
@@ -489,6 +880,25 @@ export default function EventsPage() {
             <Database className="w-5 h-5 mr-2" />
             Load Match Data
           </button>
+          <button
+            onClick={() => taggerFileInputRef.current?.click()}
+            disabled={taggerImporting}
+            className="flex items-center px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:bg-gray-400"
+          >
+            <Upload className="w-5 h-5 mr-2" />
+            {taggerImporting ? 'Importing...' : 'Import Tagger CSV'}
+          </button>
+          {filters.matchId && events.length > 0 && (
+            <button
+              onClick={() => generateStatsFromEvents(filters.matchId)}
+              disabled={generatingStats}
+              className="flex items-center px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:bg-gray-400"
+              title="Aggregate events into player stats for Team Stats and Personal Stats pages"
+            >
+              <BarChart3 className="w-5 h-5 mr-2" />
+              {generatingStats ? 'Generating...' : 'Generate Stats'}
+            </button>
+          )}
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
@@ -509,17 +919,17 @@ export default function EventsPage() {
         </div>
       </div>
 
-      {/* Manual Tagging Banner */}
+      {/* Soccer Tagger Banner */}
       <Link
         href="/events/manual-tagging"
         className="flex items-center gap-3 bg-blaze-blue/10 border border-blaze-blue/30 rounded-xl p-4 mb-6 hover:bg-blaze-blue/20 transition-colors"
       >
         <Edit3 className="w-5 h-5 text-blaze-blue flex-shrink-0" />
         <div className="flex-1">
-          <p className="font-medium text-blaze-text">Tag events manually</p>
-          <p className="text-sm text-blaze-text-secondary">Click on an interactive pitch to tag events with video sync</p>
+          <p className="font-medium text-blaze-text">Soccer Tagger</p>
+          <p className="text-sm text-blaze-text-secondary">Tag events on an interactive pitch, export CSV, then import here</p>
         </div>
-        <span className="text-blaze-blue text-sm font-medium">Manual Tagging &rarr;</span>
+        <span className="text-blaze-blue text-sm font-medium">Open Tagger &rarr;</span>
       </Link>
 
       {/* Filters */}
@@ -527,17 +937,24 @@ export default function EventsPage() {
         <div className="flex flex-wrap items-center gap-3">
           <Filter className="w-5 h-5 text-blaze-text-muted" />
           <select
-            value={filters.match_id}
-            onChange={(e) => setFilters({ ...filters, match_id: e.target.value })}
+            value={filters.matchId}
+            onChange={(e) => setFilters({ ...filters, matchId: e.target.value })}
             className="px-3 py-2 border border-blaze-border rounded-lg text-sm"
           >
-            <option value="">All Matches</option>
+            <option value="">{matches.length === 0 ? 'No matches — create one first' : 'All Matches'}</option>
             {matches.map((m) => (
               <option key={m.id} value={m.id}>
                 vs {m.opponent} ({new Date(m.date).toLocaleDateString()})
               </option>
             ))}
           </select>
+          <button
+            onClick={() => setShowNewMatch(true)}
+            className="flex items-center px-2 py-2 border border-blaze-border rounded-lg text-sm text-blaze-text-secondary hover:bg-blaze-surface-light hover:text-blaze-text"
+            title="Create a new match"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
           <select
             value={filters.team}
             onChange={(e) => setFilters({ ...filters, team: e.target.value, player: '' })}
@@ -555,9 +972,9 @@ export default function EventsPage() {
           >
             <option value="">All Players</option>
             {(filters.team
-              ? Array.from(new Set(events.filter(e => e.team === filters.team).map(e => e.player).filter(p => p !== 'Unknown'))).sort()
+              ? Array.from(new Set(events.filter(e => e.team === filters.team).map(e => e.player).filter((p: string) => p !== 'Unknown'))).sort()
               : players
-            ).map((p) => (
+            ).map((p: string) => (
               <option key={p} value={p}>{p}</option>
             ))}
           </select>
@@ -567,9 +984,9 @@ export default function EventsPage() {
               className="px-3 py-2 border border-blaze-border rounded-lg text-sm bg-blaze-surface min-w-[140px] text-left flex items-center justify-between"
             >
               <span>
-                {filters.event_types.length === 0
+                {filters.eventTypes.length === 0
                   ? 'All Event Types'
-                  : `${filters.event_types.length} selected`}
+                  : `${filters.eventTypes.length} selected`}
               </span>
               <svg className="w-4 h-4 ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -579,7 +996,7 @@ export default function EventsPage() {
               <div className="absolute top-full left-0 mt-1 bg-blaze-surface border border-blaze-border rounded-lg shadow-lg z-10 min-w-[180px]">
                 <div className="p-2 border-b">
                   <button
-                    onClick={() => setFilters({ ...filters, event_types: [] })}
+                    onClick={() => setFilters({ ...filters, eventTypes: [] })}
                     className="text-xs text-blue-600 hover:text-blue-800"
                   >
                     Clear selection
@@ -593,7 +1010,7 @@ export default function EventsPage() {
                     >
                       <input
                         type="checkbox"
-                        checked={filters.event_types.includes(t)}
+                        checked={filters.eventTypes.includes(t)}
                         onChange={() => toggleEventType(t)}
                         className="w-4 h-4 mr-2 rounded border-blaze-border text-blaze-green focus:ring-blaze-blue"
                       />
@@ -614,10 +1031,10 @@ export default function EventsPage() {
               </div>
             )}
           </div>
-          {(filters.team || filters.player || filters.event_types.length > 0 || filters.match_id) && (
+          {(filters.team || filters.player || filters.eventTypes.length > 0 || filters.matchId) && (
             <>
               <button
-                onClick={() => setFilters({ team: '', player: '', event_types: [], match_id: '' })}
+                onClick={() => setFilters({ team: '', player: '', eventTypes: [], matchId: '' })}
                 className="text-sm text-blaze-text-secondary hover:text-blaze-text"
               >
                 Clear filters
@@ -637,6 +1054,74 @@ export default function EventsPage() {
           )}
         </div>
       </div>
+
+      {/* Match Video Panel */}
+      {filters.matchId && (
+        <div className="bg-blaze-surface rounded-xl shadow-sm mb-6 overflow-hidden">
+          <button
+            onClick={() => setVideoPanelOpen(!videoPanelOpen)}
+            className="w-full px-4 py-3 flex items-center justify-between bg-blaze-surface-light hover:bg-blaze-surface transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <Video className="w-5 h-5 text-blaze-text-secondary" />
+              <h3 className="font-semibold text-blaze-text">Match Video</h3>
+              {matchVideo && (
+                <span className="text-xs text-blaze-text-muted">({matchVideo.title})</span>
+              )}
+            </div>
+            {videoPanelOpen ? <ChevronUp className="w-4 h-4 text-blaze-text-muted" /> : <ChevronDown className="w-4 h-4 text-blaze-text-muted" />}
+          </button>
+
+          {videoPanelOpen && (
+            <div className="p-4">
+              {videoUploading && videoUploadProgress ? (
+                /* Upload in progress */
+                <div className="text-center py-6">
+                  <Loader2 className="w-8 h-8 mx-auto text-blaze-blue animate-spin mb-3" />
+                  <p className="text-sm text-blaze-text-secondary mb-2">{videoUploadProgress.message}</p>
+                  <div className="w-full max-w-xs mx-auto bg-blaze-surface-light rounded-full h-2">
+                    <div
+                      className="bg-blaze-blue h-2 rounded-full transition-all duration-300"
+                      style={{ width: `${videoUploadProgress.progress}%` }}
+                    />
+                  </div>
+                </div>
+              ) : matchVideo && videoStreamUrl ? (
+                /* Video player */
+                <div>
+                  <video
+                    ref={videoPlayerRef}
+                    src={videoStreamUrl}
+                    controls
+                    className="w-full rounded-lg bg-black"
+                    style={{ maxHeight: '200px' }}
+                  />
+                  <p className="text-xs text-blaze-text-muted mt-2">Click an event to seek to its timestamp</p>
+                </div>
+              ) : (
+                /* Upload dropzone */
+                <div
+                  className="border-2 border-dashed border-blaze-border rounded-lg p-6 text-center hover:border-blaze-blue/50 transition-colors cursor-pointer"
+                  onClick={() => videoFileInputRef.current?.click()}
+                >
+                  <input
+                    ref={videoFileInputRef}
+                    type="file"
+                    accept="video/*"
+                    onChange={handleVideoUpload}
+                    className="hidden"
+                  />
+                  <Upload className="w-8 h-8 mx-auto text-blaze-text-muted mb-2" />
+                  <p className="text-sm font-medium text-blaze-text">Upload match video</p>
+                  <p className="text-xs text-blaze-text-muted mt-1">
+                    Drop a video file or click to browse. Will be linked to the selected match.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Event Tags */}
       {events.length === 0 ? (
@@ -723,8 +1208,8 @@ export default function EventsPage() {
                       {event.team}
                     </span>
                     <span className="font-medium text-blaze-text flex-1">{event.player}</span>
-                    <span className={`px-2 py-1 rounded text-xs font-medium ${getEventColor(event.event_type)}`}>
-                      {event.event_type}
+                    <span className={`px-2 py-1 rounded text-xs font-medium ${getEventColor(event.eventType)}`}>
+                      {event.eventType}
                     </span>
                   </button>
                   {!selectionMode && (
@@ -749,7 +1234,7 @@ export default function EventsPage() {
             <div>
               <p className="text-sm text-blaze-green font-medium">Now Playing</p>
               <p className="text-lg font-semibold text-blaze-text">
-                {selectedEvent.event_type} by {selectedEvent.player}
+                {selectedEvent.eventType} by {selectedEvent.player}
               </p>
               <p className="text-sm text-blaze-green">
                 {formatTime(selectedEvent.mins, selectedEvent.secs)} • {selectedEvent.team} team
@@ -866,12 +1351,12 @@ export default function EventsPage() {
               </div>
               <div className="space-y-2 max-h-32 overflow-y-auto">
                 {shareEvents.map((event, index) => {
-                  const match = matches.find(m => m.id === event.match_id);
+                  const match = matches.find(m => String(m.id) === event.matchId);
                   return (
                     <div key={event.id} className="flex items-center gap-2 text-sm">
                       <span className="text-blaze-text-muted w-5">{index + 1}.</span>
-                      <span className={`px-2 py-0.5 rounded text-xs font-medium ${getEventColor(event.event_type)}`}>
-                        {event.event_type}
+                      <span className={`px-2 py-0.5 rounded text-xs font-medium ${getEventColor(event.eventType)}`}>
+                        {event.eventType}
                       </span>
                       <span className="font-medium text-blaze-text">{event.player}</span>
                       <span className="text-blaze-text-muted">{event.mins}&apos;</span>
@@ -938,7 +1423,7 @@ export default function EventsPage() {
                           >
                             <p className="font-medium text-blaze-text">{conv.title}</p>
                             <p className="text-xs text-blaze-text-secondary">
-                              {conv.participants.map(p => p.name).join(', ')}
+                              {conv.participantIds.map((pid: string) => chatUsers.find(u => u.userId === pid)?.name || pid).join(', ')}
                             </p>
                           </button>
                         ))}
@@ -967,13 +1452,13 @@ export default function EventsPage() {
                     <div className="space-y-2 max-h-40 overflow-y-auto">
                       {chatUsers.map((chatUser) => (
                         <button
-                          key={chatUser.user_id}
+                          key={chatUser.userId}
                           onClick={() => {
-                            setSelectedNewChatUser(chatUser.user_id);
+                            setSelectedNewChatUser(chatUser.userId);
                             setSelectedConversationId(null);
                           }}
                           className={`w-full text-left px-3 py-2 rounded-lg border transition-colors ${
-                            selectedNewChatUser === chatUser.user_id
+                            selectedNewChatUser === chatUser.userId
                               ? 'border-blaze-green bg-blaze-green/10'
                               : 'border-blaze-border hover:border-blaze-green/50'
                           }`}
@@ -1050,6 +1535,86 @@ export default function EventsPage() {
         />
       )}
 
+      {/* New Match Modal */}
+      {showNewMatch && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-blaze-surface rounded-xl p-6 w-full max-w-sm">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-semibold text-blaze-text">New Match</h3>
+              <button onClick={() => setShowNewMatch(false)} className="text-blaze-text-muted hover:text-blaze-text">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Match ID</label>
+                <input
+                  type="text"
+                  value={newMatch.matchId}
+                  onChange={(e) => setNewMatch(prev => ({ ...prev, matchId: e.target.value }))}
+                  className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text text-sm font-mono"
+                  placeholder="Paste from tagger (optional)"
+                />
+                <p className="text-xs text-blaze-text-muted mt-1">Leave blank to auto-generate</p>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Opponent *</label>
+                <input
+                  type="text"
+                  value={newMatch.opponent}
+                  onChange={(e) => setNewMatch(prev => ({ ...prev, opponent: e.target.value }))}
+                  className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text text-sm"
+                  placeholder="e.g. City FC"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Your Team</label>
+                <input
+                  type="text"
+                  value={newMatch.team}
+                  onChange={(e) => setNewMatch(prev => ({ ...prev, team: e.target.value }))}
+                  className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text text-sm"
+                  placeholder="e.g. United"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={newMatch.date}
+                    onChange={(e) => setNewMatch(prev => ({ ...prev, date: e.target.value }))}
+                    className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Venue</label>
+                  <input
+                    type="text"
+                    value={newMatch.venue}
+                    onChange={(e) => setNewMatch(prev => ({ ...prev, venue: e.target.value }))}
+                    className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text text-sm"
+                    placeholder="Optional"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-3 mt-5">
+              <button onClick={() => setShowNewMatch(false)} className="px-4 py-2 text-sm text-blaze-text-secondary hover:text-blaze-text">
+                Cancel
+              </button>
+              <button
+                onClick={handleCreateMatch}
+                disabled={!newMatch.opponent.trim()}
+                className="px-4 py-2 text-sm bg-blaze-green text-white rounded-lg hover:bg-blaze-green/90 disabled:opacity-50"
+              >
+                Create &amp; Select
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Create Clips Modal */}
       {showCreateClipsModal && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
@@ -1076,8 +1641,8 @@ export default function EventsPage() {
                 {getSelectedEventsArray().slice(0, 5).map((event) => (
                   <div key={event.id} className="flex items-center gap-2 text-sm">
                     <span className="font-mono text-blaze-text-muted">{event.mins}'</span>
-                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${getEventColor(event.event_type)}`}>
-                      {event.event_type}
+                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${getEventColor(event.eventType)}`}>
+                      {event.eventType}
                     </span>
                     <span className="text-blaze-text">{event.player}</span>
                   </div>
@@ -1109,7 +1674,7 @@ export default function EventsPage() {
               ) : (
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {videos.map((video) => {
-                    const match = matches.find(m => m.id === video.match_id);
+                    const match = matches.find(m => m.id === video.matchId);
                     return (
                       <button
                         key={video.id}
@@ -1195,6 +1760,379 @@ export default function EventsPage() {
           </div>
         </div>
       )}
+
+      {/* Clip Action Modal */}
+      {showClipActionModal && createdClipIds.length > 0 && (
+        <ClipActionModal
+          clipIds={createdClipIds}
+          videoId={createdClipVideoId}
+          matchId={filters.matchId || null}
+          matches={matches}
+          user={user}
+          onClose={() => {
+            setShowClipActionModal(false);
+            setCreatedClipIds([]);
+            setCreatedClipVideoId(null);
+            exitSelectionMode();
+          }}
+          onNavigate={(path) => {
+            setShowClipActionModal(false);
+            setCreatedClipIds([]);
+            setCreatedClipVideoId(null);
+            exitSelectionMode();
+            router.push(path);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// =============================================================================
+// CLIP ACTION MODAL (post-creation)
+// =============================================================================
+
+function ClipActionModal({
+  clipIds,
+  videoId,
+  matchId,
+  matches,
+  user,
+  onClose,
+  onNavigate,
+}: {
+  clipIds: string[];
+  videoId: string | null;
+  matchId: string | null;
+  matches: Match[];
+  user: { id: string; name: string; email: string } | null;
+  onClose: () => void;
+  onNavigate: (path: string) => void;
+}) {
+  const [action, setAction] = useState<'idle' | 'highlight' | 'chat'>('idle');
+  const [processing, setProcessing] = useState(false);
+
+  // Highlight state
+  const [highlightTitle, setHighlightTitle] = useState('');
+  const [existingHighlights, setExistingHighlights] = useState<Highlight[]>([]);
+  const [selectedHighlightId, setSelectedHighlightId] = useState<string | null>(null);
+  const [createNewHighlight, setCreateNewHighlight] = useState(true);
+
+  // Chat state
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [chatUsers, setChatUsers] = useState<ParticipantInfo[]>([]);
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  const [selectedNewUserId, setSelectedNewUserId] = useState<string | null>(null);
+  const [clipMessage, setClipMessage] = useState('');
+
+  async function loadHighlights() {
+    try {
+      const all = await highlightsAPI.getAll();
+      setExistingHighlights(all);
+      const match = matches.find(m => m.id === matchId);
+      setHighlightTitle(match ? `Highlights vs ${match.opponent}` : 'New Highlight');
+    } catch (error) {
+      console.error('Failed to load highlights:', error);
+    }
+  }
+
+  async function loadChatData() {
+    if (!user) return;
+    try {
+      const [convos, users] = await Promise.all([
+        chatAPI.getConversations(user.id),
+        chatAPI.getChatUsers(),
+      ]);
+      setConversations(convos);
+      setChatUsers(users);
+    } catch (error) {
+      console.error('Failed to load chat data:', error);
+    }
+  }
+
+  async function handleAddToHighlight() {
+    setProcessing(true);
+    try {
+      if (createNewHighlight) {
+        await highlightsAPI.create({
+          title: highlightTitle || 'Untitled Highlight',
+          highlightType: matchId ? 'match' : 'custom',
+          matchId: matchId || undefined,
+          clipIds,
+        }, user?.id || '');
+      } else if (selectedHighlightId) {
+        await highlightsAPI.addClips(selectedHighlightId, clipIds);
+      }
+      alert(`${clipIds.length} clip(s) added to highlight!`);
+      onClose();
+    } catch (error) {
+      console.error('Failed to add to highlight:', error);
+      alert('Failed to add clips to highlight');
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  async function handleSendToChat() {
+    if (!user) return;
+    if (!selectedConvId && !selectedNewUserId) return;
+
+    setProcessing(true);
+    try {
+      let conversationId = selectedConvId;
+
+      if (!conversationId && selectedNewUserId) {
+        const conv = await chatAPI.createConversation(
+          { participantIds: [selectedNewUserId] },
+          user.id,
+          user.name,
+        );
+        conversationId = conv.id;
+      }
+
+      if (!conversationId) return;
+
+      // Send a message for each clip
+      for (let i = 0; i < clipIds.length; i++) {
+        const clipId = clipIds[i];
+        try {
+          const clip = await clipsAPI.getOne(clipId);
+          await chatAPI.sendMessage(
+            conversationId,
+            {
+              content: i === 0 && clipMessage ? clipMessage : `${clip.title}`,
+              clipId: clip.id,
+              clipTitle: clip.title,
+              eventType: clip.eventType || undefined,
+              eventPlayer: clip.playerName || undefined,
+            },
+            user.id,
+            user.name,
+          );
+        } catch (error) {
+          console.error(`Failed to send clip ${clipId}:`, error);
+        }
+      }
+
+      alert(`${clipIds.length} clip(s) sent!`);
+      onClose();
+    } catch (error) {
+      console.error('Failed to send clips:', error);
+      alert('Failed to send clips');
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-blaze-surface rounded-xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="text-lg font-semibold text-blaze-text">
+            {clipIds.length} Clip{clipIds.length > 1 ? 's' : ''} Created!
+          </h3>
+          <button onClick={onClose} className="text-blaze-text-muted hover:text-blaze-text">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <p className="text-sm text-blaze-text-secondary mb-4">What would you like to do next?</p>
+
+        {action === 'idle' && (
+          <div className="space-y-3">
+            <button
+              onClick={() => { setAction('highlight'); loadHighlights(); }}
+              className="w-full flex items-center gap-3 p-4 rounded-lg border border-blaze-border hover:border-blaze-green hover:bg-blaze-green/5 transition-colors text-left"
+            >
+              <Star className="w-5 h-5 text-yellow-500" />
+              <div>
+                <p className="font-medium text-blaze-text">Add to Highlight</p>
+                <p className="text-xs text-blaze-text-secondary">Create or add to a highlight reel</p>
+              </div>
+            </button>
+            <button
+              onClick={() => { setAction('chat'); loadChatData(); }}
+              className="w-full flex items-center gap-3 p-4 rounded-lg border border-blaze-border hover:border-blaze-blue hover:bg-blaze-blue/5 transition-colors text-left"
+            >
+              <MessageCircle className="w-5 h-5 text-blaze-blue" />
+              <div>
+                <p className="font-medium text-blaze-text">Send to Chat</p>
+                <p className="text-xs text-blaze-text-secondary">Share clips in a conversation</p>
+              </div>
+            </button>
+            <button
+              onClick={() => onNavigate(`/clips${videoId ? `?videoId=${videoId}` : ''}`)}
+              className="w-full flex items-center gap-3 p-4 rounded-lg border border-blaze-border hover:border-purple-500 hover:bg-purple-500/5 transition-colors text-left"
+            >
+              <Eye className="w-5 h-5 text-purple-500" />
+              <div>
+                <p className="font-medium text-blaze-text">View Clips</p>
+                <p className="text-xs text-blaze-text-secondary">Go to clips page</p>
+              </div>
+            </button>
+            <button
+              onClick={onClose}
+              className="w-full text-center py-2 text-sm text-blaze-text-secondary hover:text-blaze-text"
+            >
+              Done
+            </button>
+          </div>
+        )}
+
+        {action === 'highlight' && (
+          <div>
+            <button
+              onClick={() => setAction('idle')}
+              className="text-sm text-blaze-text-secondary hover:text-blaze-text mb-3 flex items-center"
+            >
+              ← Back
+            </button>
+
+            <div className="space-y-3 mb-4">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  checked={createNewHighlight}
+                  onChange={() => { setCreateNewHighlight(true); setSelectedHighlightId(null); }}
+                  className="text-blaze-green focus:ring-blaze-green"
+                />
+                <span className="text-sm text-blaze-text">Create new highlight</span>
+              </label>
+              {createNewHighlight && (
+                <input
+                  type="text"
+                  value={highlightTitle}
+                  onChange={(e) => setHighlightTitle(e.target.value)}
+                  placeholder="Highlight title"
+                  className="w-full px-3 py-2 border border-blaze-border rounded-lg text-sm"
+                />
+              )}
+
+              {existingHighlights.length > 0 && (
+                <>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={!createNewHighlight}
+                      onChange={() => setCreateNewHighlight(false)}
+                      className="text-blaze-green focus:ring-blaze-green"
+                    />
+                    <span className="text-sm text-blaze-text">Add to existing</span>
+                  </label>
+                  {!createNewHighlight && (
+                    <div className="space-y-2 max-h-40 overflow-y-auto pl-6">
+                      {existingHighlights.map((h) => (
+                        <button
+                          key={h.id}
+                          onClick={() => setSelectedHighlightId(h.id)}
+                          className={`w-full text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
+                            selectedHighlightId === h.id
+                              ? 'border-blaze-green bg-blaze-green/10'
+                              : 'border-blaze-border hover:border-blaze-green/50'
+                          }`}
+                        >
+                          {h.title}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <button
+              onClick={handleAddToHighlight}
+              disabled={processing || (!createNewHighlight && !selectedHighlightId)}
+              className="w-full py-2 bg-blaze-green text-white rounded-lg hover:bg-blaze-green/90 disabled:opacity-50 font-medium flex items-center justify-center gap-2"
+            >
+              {processing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Adding...
+                </>
+              ) : (
+                <>
+                  <Star className="w-4 h-4" />
+                  {createNewHighlight ? 'Create Highlight' : 'Add to Highlight'}
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {action === 'chat' && (
+          <div>
+            <button
+              onClick={() => setAction('idle')}
+              className="text-sm text-blaze-text-secondary hover:text-blaze-text mb-3 flex items-center"
+            >
+              ← Back
+            </button>
+
+            <div className="mb-3">
+              <textarea
+                value={clipMessage}
+                onChange={(e) => setClipMessage(e.target.value)}
+                placeholder="Add a comment (optional)"
+                rows={2}
+                className="w-full px-3 py-2 border border-blaze-border rounded-lg text-sm resize-none"
+              />
+            </div>
+
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-blaze-text-secondary mb-2">Send to</label>
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {conversations.map((conv) => (
+                  <button
+                    key={conv.id}
+                    onClick={() => { setSelectedConvId(conv.id); setSelectedNewUserId(null); }}
+                    className={`w-full text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
+                      selectedConvId === conv.id
+                        ? 'border-blaze-blue bg-blaze-blue/10'
+                        : 'border-blaze-border hover:border-blaze-blue/50'
+                    }`}
+                  >
+                    <p className="font-medium text-blaze-text">{conv.title}</p>
+                  </button>
+                ))}
+                <p className="text-xs text-blaze-text-muted pt-1">Or start new chat:</p>
+                {chatUsers.map((u) => (
+                  <button
+                    key={u.userId}
+                    onClick={() => { setSelectedNewUserId(u.userId); setSelectedConvId(null); }}
+                    className={`w-full text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
+                      selectedNewUserId === u.userId
+                        ? 'border-blaze-blue bg-blaze-blue/10'
+                        : 'border-blaze-border hover:border-blaze-blue/50'
+                    }`}
+                  >
+                    <span className="font-medium text-blaze-text">{u.name}</span>
+                    <span className="text-xs text-blaze-text-muted ml-2">{u.role}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              onClick={handleSendToChat}
+              disabled={processing || (!selectedConvId && !selectedNewUserId)}
+              className="w-full py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light disabled:opacity-50 font-medium flex items-center justify-center gap-2"
+            >
+              {processing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Sending...
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="w-4 h-4" />
+                  Send {clipIds.length} Clip{clipIds.length > 1 ? 's' : ''}
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -1243,8 +2181,8 @@ function LoadMatchDataModal({ matches, onClose, onImportComplete }: {
   onClose: () => void;
   onImportComplete: () => void;
 }) {
-  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(
-    matches.length > 0 ? matches[0].id : null
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(
+    matches.length > 0 ? String(matches[0].id) : null
   );
 
   const [files, setFiles] = useState<{
@@ -1326,10 +2264,10 @@ function LoadMatchDataModal({ matches, onClose, onImportComplete }: {
       }));
 
       try {
-        const result = await unifiedEventsAPI.importPipelineData(
+        const result = await pipelineAPI.importPipelineData(
           fileSlot.file,
           format,
-          selectedMatchId,
+          selectedMatchId ? Number(selectedMatchId) : undefined,
         );
 
         setFiles(prev => ({
@@ -1397,7 +2335,7 @@ function LoadMatchDataModal({ matches, onClose, onImportComplete }: {
             <label className="block text-sm font-medium text-blaze-text mb-1">Match</label>
             <select
               value={selectedMatchId || ''}
-              onChange={(e) => setSelectedMatchId(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => setSelectedMatchId(e.target.value || null)}
               className="w-full px-3 py-2 border border-blaze-border rounded-lg bg-blaze-surface-light text-blaze-text"
               disabled={importing}
             >
@@ -1566,8 +2504,8 @@ function ImportResultDetail({ result }: { result: ImportResult }) {
         </button>
         {expanded && (
           <ErrorList
-            validationErrors={result.validation_errors}
-            dbErrors={result.db_errors}
+            validationErrors={result.validation_errors || []}
+            dbErrors={result.db_errors || []}
           />
         )}
       </div>
@@ -1589,8 +2527,8 @@ function ImportResultDetail({ result }: { result: ImportResult }) {
           </button>
           {expanded && (
             <ErrorList
-              validationErrors={result.validation_errors}
-              dbErrors={result.db_errors}
+              validationErrors={result.validation_errors || []}
+              dbErrors={result.db_errors || []}
             />
           )}
         </>

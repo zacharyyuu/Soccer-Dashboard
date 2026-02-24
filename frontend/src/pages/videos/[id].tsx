@@ -3,18 +3,19 @@ import { useRouter } from 'next/router';
 import Layout from '@/components/Layout';
 import { videosAPI, clipsAPI, playersAPI, MatchVideo, VideoClip, Player } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
 
 const EVENT_TYPES = ['Goal', 'Shot', 'Assist', 'Pass', 'Tackle', 'Save', 'Foul', 'Other'];
 
 interface ImportedEvent {
-  id: number;
+  id: string;
   player: string;
-  event_type: string;
+  eventType: string;
   mins: number;
   secs: number;
   team: string;
-  match_id: number | null;
+  matchId: string | null;
 }
 
 function formatTime(seconds: number): string {
@@ -31,7 +32,7 @@ function parseTime(timeStr: string): number {
 export default function VideoEditorPage() {
   const router = useRouter();
   const { id } = router.query;
-  const { isAdmin, isCoach, isPlayer } = useAuth();
+  const { hasCapability } = usePermissions();
 
   const [video, setVideo] = useState<MatchVideo | null>(null);
   const [clips, setClips] = useState<VideoClip[]>([]);
@@ -62,6 +63,9 @@ export default function VideoEditorPage() {
   const [playingClip, setPlayingClip] = useState<VideoClip | null>(null);
   const playingClipRef = useRef<VideoClip | null>(null); // Ref for immediate access in event handlers
 
+  // Stream URL loaded asynchronously
+  const [streamUrl, setStreamUrl] = useState<string>('');
+
   // Imported events from Events page
   const [importedEvents, setImportedEvents] = useState<ImportedEvent[]>([]);
   const [showEventsTable, setShowEventsTable] = useState(false);
@@ -71,6 +75,15 @@ export default function VideoEditorPage() {
       fetchData();
     }
   }, [id]);
+
+  // Load stream URL when video is available
+  useEffect(() => {
+    if (video) {
+      videosAPI.getStreamUrl(video.id)
+        .then(url => setStreamUrl(url))
+        .catch(err => console.error('Error loading stream URL:', err));
+    }
+  }, [video]);
 
   // Load imported events from localStorage
   useEffect(() => {
@@ -94,8 +107,8 @@ export default function VideoEditorPage() {
     try {
       setLoading(true);
       const [videoData, clipsData, playersData] = await Promise.all([
-        videosAPI.getOne(Number(id)),
-        clipsAPI.getAll({ video_id: Number(id) }),
+        videosAPI.getOne(String(id)),
+        clipsAPI.getAll({ videoId: String(id) }),
         playersAPI.getAll(),
       ]);
       setVideo(videoData);
@@ -117,7 +130,7 @@ export default function VideoEditorPage() {
 
       // Stop at clip end time when playing a clip (use ref for immediate access)
       const clip = playingClipRef.current;
-      if (clip && time >= clip.end_time) {
+      if (clip && time >= clip.endTime) {
         videoRef.current.pause();
         playingClipRef.current = null;
         setPlayingClip(null);
@@ -234,12 +247,12 @@ export default function VideoEditorPage() {
     try {
       setCreating(true);
       await clipsAPI.create({
-        video_id: video.id,
+        videoId: video.id,
         title: clipTitle,
-        start_time: startSec,
-        end_time: endSec,
-        player_name: clipPlayerName || undefined,
-        event_type: clipEventType || undefined,
+        startTime: startSec,
+        endTime: endSec,
+        playerName: clipPlayerName || undefined,
+        eventType: clipEventType || undefined,
       });
       setShowClipModal(false);
       clearSelection();
@@ -252,7 +265,7 @@ export default function VideoEditorPage() {
     }
   }
 
-  async function handleDeleteClip(clipId: number) {
+  async function handleDeleteClip(clipId: string) {
     if (!confirm('Delete this clip?')) return;
     try {
       await clipsAPI.delete(clipId);
@@ -272,7 +285,7 @@ export default function VideoEditorPage() {
       setPlayingClip(clip);
 
       // Seek to start time
-      video.currentTime = clip.start_time;
+      video.currentTime = clip.startTime;
 
       // Play the video
       video.play().catch((error) => {
@@ -303,8 +316,8 @@ export default function VideoEditorPage() {
     setClipStartTime(formatTime(startTime));
     setClipEndTime(formatTime(endTime));
     setClipPlayerName(event.player);
-    setClipEventType(event.event_type);
-    setClipTitle(`${event.event_type} - ${event.player} (${event.mins}')`);
+    setClipEventType(event.eventType);
+    setClipTitle(`${event.eventType} - ${event.player} (${event.mins}')`);
 
     // Seek to event time
     if (videoRef.current) {
@@ -323,12 +336,12 @@ export default function VideoEditorPage() {
     try {
       setCreating(true);
       await clipsAPI.create({
-        video_id: video.id,
-        title: `${event.event_type} - ${event.player} (${event.mins}')`,
-        start_time: startTime,
-        end_time: endTime,
-        player_name: event.player,
-        event_type: event.event_type,
+        videoId: video.id,
+        title: `${event.eventType} - ${event.player} (${event.mins}')`,
+        startTime: startTime,
+        endTime: endTime,
+        playerName: event.player,
+        eventType: event.eventType,
       });
       // Remove from imported list
       setImportedEvents(prev => prev.filter(e => e.id !== event.id));
@@ -341,7 +354,7 @@ export default function VideoEditorPage() {
     }
   }
 
-  const canManage = isAdmin || isCoach || isPlayer;
+  const canManage = hasCapability('manageVideos');
   const hasSelection = selectionStart !== null && selectionEnd !== null;
   const selectionDuration = hasSelection ? Math.abs((selectionEnd ?? 0) - (selectionStart ?? 0)) : 0;
 
@@ -388,7 +401,7 @@ export default function VideoEditorPage() {
             <div className="bg-black rounded-lg overflow-hidden">
               <video
                 ref={videoRef}
-                src={videosAPI.getStreamUrl(video.id)}
+                src={streamUrl || undefined}
                 className="w-full aspect-video"
                 onTimeUpdate={handleTimeUpdate}
                 onLoadedMetadata={handleLoadedMetadata}
@@ -455,10 +468,10 @@ export default function VideoEditorPage() {
                     key={clip.id}
                     className="absolute h-full bg-blue-400 opacity-40 cursor-pointer hover:opacity-60 top-0"
                     style={{
-                      left: `${(clip.start_time / duration) * 100}%`,
-                      width: `${((clip.end_time - clip.start_time) / duration) * 100}%`,
+                      left: `${(clip.startTime / duration) * 100}%`,
+                      width: `${((clip.endTime - clip.startTime) / duration) * 100}%`,
                     }}
-                    title={`${clip.title} (${formatTime(clip.start_time)} - ${formatTime(clip.end_time)})`}
+                    title={`${clip.title} (${formatTime(clip.startTime)} - ${formatTime(clip.endTime)})`}
                     onClick={(e) => {
                       e.stopPropagation();
                       playClip(clip);
@@ -618,13 +631,13 @@ export default function VideoEditorPage() {
 
                         {/* Event Type */}
                         <span className={`px-2 py-0.5 rounded text-xs font-medium mr-3 ${
-                          event.event_type === 'Goal' ? 'bg-green-100 text-green-800' :
-                          event.event_type === 'Shot' ? 'bg-red-100 text-red-800' :
-                          event.event_type === 'Assist' ? 'bg-purple-100 text-purple-800' :
-                          event.event_type === 'Pass' ? 'bg-blue-100 text-blue-800' :
+                          event.eventType === 'Goal' ? 'bg-green-100 text-green-800' :
+                          event.eventType === 'Shot' ? 'bg-red-100 text-red-800' :
+                          event.eventType === 'Assist' ? 'bg-purple-100 text-purple-800' :
+                          event.eventType === 'Pass' ? 'bg-blue-100 text-blue-800' :
                           'bg-blaze-surface-light text-blaze-text'
                         }`}>
-                          {event.event_type}
+                          {event.eventType}
                         </span>
 
                         {/* Actions */}
@@ -683,17 +696,17 @@ export default function VideoEditorPage() {
                       <div>
                         <h3 className="font-medium text-sm">{clip.title}</h3>
                         <p className="text-xs text-blaze-text-muted">
-                          {formatTime(clip.start_time)} - {formatTime(clip.end_time)}
+                          {formatTime(clip.startTime)} - {formatTime(clip.endTime)}
                           <span className="ml-2 text-blaze-text-muted">
-                            ({formatTime(clip.end_time - clip.start_time)})
+                            ({formatTime(clip.endTime - clip.startTime)})
                           </span>
                         </p>
-                        {clip.player_name && (
-                          <p className="text-xs text-blaze-text-muted">{clip.player_name}</p>
+                        {clip.playerName && (
+                          <p className="text-xs text-blaze-text-muted">{clip.playerName}</p>
                         )}
-                        {clip.event_type && (
+                        {clip.eventType && (
                           <span className="inline-block mt-1 px-2 py-0.5 bg-blue-100 text-blue-800 text-xs rounded">
-                            {clip.event_type}
+                            {clip.eventType}
                           </span>
                         )}
                       </div>
@@ -736,7 +749,7 @@ export default function VideoEditorPage() {
               </Link>
               {clips.filter(c => c.status === 'ready').length > 0 && (
                 <Link
-                  href={`/clips?video_id=${video.id}`}
+                  href={`/clips?videoId=${video.id}`}
                   className="block text-blue-600 hover:text-blue-800 text-sm"
                 >
                   Create highlight from these clips →

@@ -1,13 +1,14 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { positionsAPI, playersAPI, matchesAPI, Position, Player, Match } from '@/lib/api';
+import { positionsAPI, playersAPI, matchesAPI } from '@/lib/api';
+import type { Position, Player, Match } from '@/lib/api';
 
 export default function HeatMapPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [positions, setPositions] = useState<Position[]>([]);
   const [players, setPlayers] = useState<Player[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
-  const [selectedPlayer, setSelectedPlayer] = useState<number | null>(null);
-  const [selectedMatch, setSelectedMatch] = useState<number | null>(null);
+  const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isAddingPoints, setIsAddingPoints] = useState(false);
 
@@ -81,10 +82,10 @@ export default function HeatMapPage() {
     // Filter positions
     let filteredPositions = positions;
     if (selectedPlayer) {
-      filteredPositions = positions.filter(p => p.player_id === selectedPlayer);
+      filteredPositions = positions.filter(p => p.playerId === selectedPlayer);
     }
     if (selectedMatch) {
-      filteredPositions = filteredPositions.filter(p => p.match_id === selectedMatch);
+      filteredPositions = filteredPositions.filter(p => p.matchId === selectedMatch);
     }
 
     if (filteredPositions.length === 0) return;
@@ -197,13 +198,14 @@ export default function HeatMapPage() {
     const clampedY = Math.max(0, Math.min(100, y));
 
     try {
-      const newPosition = await positionsAPI.create({
-        player_id: selectedPlayer,
-        match_id: selectedMatch,
+      const posData = {
+        playerId: selectedPlayer,
+        matchId: selectedMatch,
         x: clampedX,
         y: clampedY,
-      });
-      setPositions([...positions, newPosition]);
+      };
+      await positionsAPI.create(posData);
+      setPositions([...positions, { ...posData, timestamp: null }]);
     } catch (error) {
       console.error('Failed to add position:', error);
     }
@@ -228,7 +230,7 @@ export default function HeatMapPage() {
             <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Player</label>
             <select
               value={selectedPlayer || ''}
-              onChange={(e) => setSelectedPlayer(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => setSelectedPlayer(e.target.value || null)}
               className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
             >
               <option value="">All Players</option>
@@ -241,7 +243,7 @@ export default function HeatMapPage() {
             <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Match</label>
             <select
               value={selectedMatch || ''}
-              onChange={(e) => setSelectedMatch(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => setSelectedMatch(e.target.value || null)}
               className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
             >
               <option value="">All Matches</option>
@@ -293,8 +295,8 @@ export default function HeatMapPage() {
           <span>
             Total positions: {
               positions.filter(p =>
-                (!selectedPlayer || p.player_id === selectedPlayer) &&
-                (!selectedMatch || p.match_id === selectedMatch)
+                (!selectedPlayer || p.playerId === selectedPlayer) &&
+                (!selectedMatch || p.matchId === selectedMatch)
               ).length
             }
           </span>

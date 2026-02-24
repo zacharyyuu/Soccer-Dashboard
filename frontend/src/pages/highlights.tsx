@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import Layout from '@/components/Layout';
 import { highlightsAPI, Highlight } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
 
 function formatDate(dateString: string): string {
@@ -28,10 +29,12 @@ function getHighlightTypeColor(type: string): string {
 }
 
 export default function HighlightsPage() {
-  const { isAdmin, isCoach, isPlayer } = useAuth();
+  const { hasCapability } = usePermissions();
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState('');
+  const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({});
+  const [streamUrls, setStreamUrls] = useState<Record<string, string>>({});
 
   // Share modal
   const [showShareModal, setShowShareModal] = useState(false);
@@ -45,7 +48,7 @@ export default function HighlightsPage() {
     try {
       setLoading(true);
       const data = await highlightsAPI.getAll({
-        highlight_type: filterType || undefined,
+        highlightType: filterType || undefined,
       });
       setHighlights(data);
     } catch (error) {
@@ -55,10 +58,39 @@ export default function HighlightsPage() {
     }
   }
 
-  async function handleShare(highlightId: number) {
+  // Load thumbnail and stream URLs asynchronously
+  useEffect(() => {
+    async function loadUrls() {
+      const thumbs: Record<string, string> = {};
+      const streams: Record<string, string> = {};
+      await Promise.all(
+        highlights.map(async (h) => {
+          try {
+            if (h.thumbnailPath) {
+              const url = await highlightsAPI.getThumbnailUrl(h.id);
+              if (url) thumbs[h.id] = url;
+            }
+            if (h.status === 'ready') {
+              const url = await highlightsAPI.getStreamUrl(h.id);
+              streams[h.id] = url;
+            }
+          } catch {
+            // ignore failed URL loads
+          }
+        })
+      );
+      setThumbnailUrls(thumbs);
+      setStreamUrls(streams);
+    }
+    if (highlights.length > 0) {
+      loadUrls();
+    }
+  }, [highlights]);
+
+  async function handleShare(highlightId: string) {
     try {
       const response = await highlightsAPI.share(highlightId);
-      const fullUrl = `${window.location.origin}${response.share_url}`;
+      const fullUrl = `${window.location.origin}${response.shareUrl}`;
       setShareUrl(fullUrl);
       setShowShareModal(true);
     } catch (error) {
@@ -67,7 +99,7 @@ export default function HighlightsPage() {
     }
   }
 
-  async function handleDelete(highlightId: number) {
+  async function handleDelete(highlightId: string) {
     if (!confirm('Delete this highlight?')) return;
     try {
       await highlightsAPI.delete(highlightId);
@@ -87,7 +119,7 @@ export default function HighlightsPage() {
     window.open(`https://wa.me/?text=${encodeURIComponent('Check out this highlight reel: ' + url)}`, '_blank');
   }
 
-  const canManage = isAdmin || isCoach || isPlayer;
+  const canManage = hasCapability('manageHighlights');
 
   return (
     <Layout>
@@ -149,9 +181,9 @@ export default function HighlightsPage() {
                 {/* Thumbnail */}
                 <Link href={`/highlights/${highlight.id}`}>
                   <div className="relative aspect-video bg-gray-900 cursor-pointer">
-                    {highlight.thumbnail_path ? (
+                    {highlight.thumbnailPath && thumbnailUrls[highlight.id] ? (
                       <img
-                        src={highlightsAPI.getThumbnailUrl(highlight.id)}
+                        src={thumbnailUrls[highlight.id]}
                         alt={highlight.title}
                         className="w-full h-full object-cover"
                       />
@@ -179,11 +211,11 @@ export default function HighlightsPage() {
                     <h3 className="font-semibold text-blaze-text hover:text-green-600 cursor-pointer">{highlight.title}</h3>
                   </Link>
                   <div className="flex items-center gap-2 mt-2">
-                    <span className={`text-xs px-2 py-1 rounded ${getHighlightTypeColor(highlight.highlight_type)}`}>
-                      {getHighlightTypeLabel(highlight.highlight_type)}
+                    <span className={`text-xs px-2 py-1 rounded ${getHighlightTypeColor(highlight.highlightType)}`}>
+                      {getHighlightTypeLabel(highlight.highlightType)}
                     </span>
                   </div>
-                  <p className="text-sm text-blaze-text-muted mt-2">{formatDate(highlight.created_at)}</p>
+                  <p className="text-sm text-blaze-text-muted mt-2">{formatDate(highlight.createdAt)}</p>
 
                   {/* Actions */}
                   <div className="flex gap-3 mt-4 pt-4 border-t">
@@ -196,7 +228,7 @@ export default function HighlightsPage() {
                     {highlight.status === 'ready' && (
                       <>
                         <a
-                          href={highlightsAPI.getStreamUrl(highlight.id)}
+                          href={streamUrls[highlight.id] || '#'}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-sm text-blue-600 hover:text-blue-800"

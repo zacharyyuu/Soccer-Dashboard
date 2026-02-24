@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, X, MapPin, Users } from 'lucide-react';
 import { playersAPI, matchesAPI, statsAPI, Player, Match, PlayerStats, PlayerStatsCreate } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 
 // Teams are derived dynamically from match data (see teamStatsData computation below)
 
@@ -61,46 +62,47 @@ interface TeamStats {
 }
 
 export default function PersonalStatsPage() {
-  const { user, isAdmin, isCoach } = useAuth();
-  const canSelectPlayers = isAdmin || isCoach;
+  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
+  const canSelectPlayers = hasCapability('selectAnyPlayer');
 
   const [players, setPlayers] = useState<Player[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [allStats, setAllStats] = useState<PlayerStats[]>([]);
-  const [selectedPlayer, setSelectedPlayer] = useState<number | null>(null);
+  const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
   const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [showPlayerSelector, setShowPlayerSelector] = useState(false);
   const [expandedTeams, setExpandedTeams] = useState<Set<string>>(new Set());
-  const [expandedMatches, setExpandedMatches] = useState<Set<number>>(new Set());
+  const [expandedMatches, setExpandedMatches] = useState<Set<string>>(new Set());
   const [showAddStats, setShowAddStats] = useState(false);
-  const [selectedMatch, setSelectedMatch] = useState<number | null>(null);
-  const [highlightedStatId, setHighlightedStatId] = useState<number | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
+  const [highlightedStatId, setHighlightedStatId] = useState<string | null>(null);
   const [selectedHalf, setSelectedHalf] = useState<number | null>(null); // null = full match, 1 = 1st half, 2 = 2nd half
 
   const [newStats, setNewStats] = useState<Partial<PlayerStatsCreate>>({
-    position_played: '',
-    minutes_played: 90,
+    positionPlayed: '',
+    minutesPlayed: 90,
     goals: 0,
     assists: 0,
     xg: 0,
-    passes_completed: 0,
-    passes_attempted: 0,
-    long_passes_completed: 0,
-    long_passes_attempted: 0,
-    dribbles_completed: 0,
-    dribbles_attempted: 0,
-    duels_won: 0,
-    duels_total: 0,
+    passesCompleted: 0,
+    passesAttempted: 0,
+    longPassesCompleted: 0,
+    longPassesAttempted: 0,
+    dribblesCompleted: 0,
+    dribblesAttempted: 0,
+    duelsWon: 0,
+    duelsTotal: 0,
     interceptions: 0,
     clearances: 0,
     tackles: 0,
     fouls: 0,
-    fouls_suffered: 0,
-    distance_covered: 0,
-    high_speed_distance: 0,
-    yellow_cards: 0,
-    red_cards: 0,
+    foulsSuffered: 0,
+    distanceCovered: 0,
+    highSpeedDistance: 0,
+    yellowCards: 0,
+    redCards: 0,
   });
   const [selectedPositions, setSelectedPositions] = useState<string[]>([]);
 
@@ -115,9 +117,9 @@ export default function PersonalStatsPage() {
         setPlayers(playersData);
         setMatches(matchesData);
         setAllStats(statsData);
-        // For players, default to their own player_id; for admin/coach, first player
-        if (user?.player_id) {
-          setSelectedPlayer(user.player_id);
+        // For players, default to their own playerId; for admin/coach, first player
+        if (user?.playerId) {
+          setSelectedPlayer(user.playerId);
         } else if (playersData.length > 0) {
           setSelectedPlayer(playersData[0].id);
         }
@@ -129,7 +131,7 @@ export default function PersonalStatsPage() {
     }
     fetchData();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.player_id]);
+  }, [user?.playerId]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -144,11 +146,11 @@ export default function PersonalStatsPage() {
   }, [showPlayerSelector]);
 
   // Get stats for selected player grouped by team
-  const playerStats = allStats.filter(s => s.player_id === selectedPlayer);
+  const playerStats = allStats.filter(s => s.playerId === selectedPlayer);
 
   // Get stats for a match, considering half data
-  const getMatchStats = (matchId: number, stats: PlayerStats[]) => {
-    const matchStats = stats.filter(s => s.match_id === matchId);
+  const getMatchStats = (matchId: string, stats: PlayerStats[]) => {
+    const matchStats = stats.filter(s => s.matchId === matchId);
     const fullMatchStats = matchStats.find(s => s.half === null || s.half === undefined);
     const firstHalf = matchStats.find(s => s.half === 1);
     const secondHalf = matchStats.find(s => s.half === 2);
@@ -161,7 +163,7 @@ export default function PersonalStatsPage() {
   const teamStatsData: TeamStats[] = dynamicTeams.map(team => {
     const teamMatches = matches.filter(m => m.team === team);
     const teamMatchIds = new Set(teamMatches.map(m => m.id));
-    const allTeamStats = playerStats.filter(s => teamMatchIds.has(s.match_id));
+    const allTeamStats = playerStats.filter(s => teamMatchIds.has(s.matchId));
 
     // Show full match stats only (half === null or undefined)
     const stats = allTeamStats.filter(s => s.half === null || s.half === undefined);
@@ -169,37 +171,37 @@ export default function PersonalStatsPage() {
     return {
       team,
       matches: stats.length,
-      minutes: stats.reduce((sum, s) => sum + s.minutes_played, 0),
+      minutes: stats.reduce((sum, s) => sum + s.minutesPlayed, 0),
       goals: stats.reduce((sum, s) => sum + s.goals, 0),
       assists: stats.reduce((sum, s) => sum + s.assists, 0),
       shots: stats.reduce((sum, s) => sum + (s.shots || 0), 0),
-      shotsOnTarget: stats.reduce((sum, s) => sum + (s.shots_on_target || 0), 0),
+      shotsOnTarget: stats.reduce((sum, s) => sum + (s.shotsOnTarget || 0), 0),
       xg: stats.reduce((sum, s) => sum + (s.xg || 0), 0),
-      passesCompleted: stats.reduce((sum, s) => sum + s.passes_completed, 0),
-      passesAttempted: stats.reduce((sum, s) => sum + s.passes_attempted, 0),
-      longPassesCompleted: stats.reduce((sum, s) => sum + (s.long_passes_completed || 0), 0),
-      longPassesAttempted: stats.reduce((sum, s) => sum + (s.long_passes_attempted || 0), 0),
-      crossesCompleted: stats.reduce((sum, s) => sum + (s.crosses_completed || 0), 0),
-      crossesAttempted: stats.reduce((sum, s) => sum + (s.crosses_attempted || 0), 0),
-      passesFinalThirdCompleted: stats.reduce((sum, s) => sum + (s.passes_final_third_completed || 0), 0),
-      passesFinalThirdAttempted: stats.reduce((sum, s) => sum + (s.passes_final_third_attempted || 0), 0),
-      dribblesCompleted: stats.reduce((sum, s) => sum + (s.dribbles_completed || 0), 0),
-      dribblesAttempted: stats.reduce((sum, s) => sum + (s.dribbles_attempted || 0), 0),
-      duelsWon: stats.reduce((sum, s) => sum + (s.duels_won || 0), 0),
-      duelsTotal: stats.reduce((sum, s) => sum + (s.duels_total || 0), 0),
+      passesCompleted: stats.reduce((sum, s) => sum + s.passesCompleted, 0),
+      passesAttempted: stats.reduce((sum, s) => sum + s.passesAttempted, 0),
+      longPassesCompleted: stats.reduce((sum, s) => sum + (s.longPassesCompleted || 0), 0),
+      longPassesAttempted: stats.reduce((sum, s) => sum + (s.longPassesAttempted || 0), 0),
+      crossesCompleted: stats.reduce((sum, s) => sum + (s.crossesCompleted || 0), 0),
+      crossesAttempted: stats.reduce((sum, s) => sum + (s.crossesAttempted || 0), 0),
+      passesFinalThirdCompleted: stats.reduce((sum, s) => sum + (s.passesFinalThirdCompleted || 0), 0),
+      passesFinalThirdAttempted: stats.reduce((sum, s) => sum + (s.passesFinalThirdAttempted || 0), 0),
+      dribblesCompleted: stats.reduce((sum, s) => sum + (s.dribblesCompleted || 0), 0),
+      dribblesAttempted: stats.reduce((sum, s) => sum + (s.dribblesAttempted || 0), 0),
+      duelsWon: stats.reduce((sum, s) => sum + (s.duelsWon || 0), 0),
+      duelsTotal: stats.reduce((sum, s) => sum + (s.duelsTotal || 0), 0),
       interceptions: stats.reduce((sum, s) => sum + (s.interceptions || 0), 0),
       clearances: stats.reduce((sum, s) => sum + (s.clearances || 0), 0),
       tackles: stats.reduce((sum, s) => sum + s.tackles, 0),
-      tacklesWon: stats.reduce((sum, s) => sum + (s.tackles_won || 0), 0),
+      tacklesWon: stats.reduce((sum, s) => sum + (s.tacklesWon || 0), 0),
       fouls: stats.reduce((sum, s) => sum + (s.fouls || 0), 0),
-      foulsSuffered: stats.reduce((sum, s) => sum + (s.fouls_suffered || 0), 0),
-      distance: stats.reduce((sum, s) => sum + s.distance_covered, 0),
-      highSpeedDistance: stats.reduce((sum, s) => sum + (s.high_speed_distance || 0), 0),
-      yellowCards: stats.reduce((sum, s) => sum + (s.yellow_cards || 0), 0),
-      redCards: stats.reduce((sum, s) => sum + (s.red_cards || 0), 0),
+      foulsSuffered: stats.reduce((sum, s) => sum + (s.foulsSuffered || 0), 0),
+      distance: stats.reduce((sum, s) => sum + s.distanceCovered, 0),
+      highSpeedDistance: stats.reduce((sum, s) => sum + (s.highSpeedDistance || 0), 0),
+      yellowCards: stats.reduce((sum, s) => sum + (s.yellowCards || 0), 0),
+      redCards: stats.reduce((sum, s) => sum + (s.redCards || 0), 0),
       matchStats: stats.map(s => ({
         ...s,
-        match: matches.find(m => m.id === s.match_id),
+        match: matches.find(m => m.id === s.matchId),
       })),
     };
   });
@@ -249,7 +251,7 @@ export default function PersonalStatsPage() {
     setExpandedTeams(newExpanded);
   }
 
-  function toggleMatch(matchId: number) {
+  function toggleMatch(matchId: string) {
     const newExpanded = new Set(expandedMatches);
     if (newExpanded.has(matchId)) {
       newExpanded.delete(matchId);
@@ -273,11 +275,11 @@ export default function PersonalStatsPage() {
     if (!selectedPlayer || !selectedMatch) return;
     try {
       await statsAPI.create({
-        player_id: selectedPlayer,
-        match_id: selectedMatch,
+        playerId: selectedPlayer,
+        matchId: selectedMatch,
         half: selectedHalf,
         ...newStats,
-        position_played: selectedPositions.length > 0 ? selectedPositions.join(',') : undefined,
+        positionPlayed: selectedPositions.length > 0 ? selectedPositions.join(',') : undefined,
       } as PlayerStatsCreate);
       const statsData = await statsAPI.getAll();
       setAllStats(statsData);
@@ -293,16 +295,16 @@ export default function PersonalStatsPage() {
     setSelectedHalf(null);
     setSelectedPositions([]);
     setNewStats({
-      position_played: '',
-      minutes_played: 90, goals: 0, assists: 0, xg: 0,
-      passes_completed: 0, passes_attempted: 0,
-      long_passes_completed: 0, long_passes_attempted: 0,
-      dribbles_completed: 0, dribbles_attempted: 0,
-      duels_won: 0, duels_total: 0,
+      positionPlayed: '',
+      minutesPlayed: 90, goals: 0, assists: 0, xg: 0,
+      passesCompleted: 0, passesAttempted: 0,
+      longPassesCompleted: 0, longPassesAttempted: 0,
+      dribblesCompleted: 0, dribblesAttempted: 0,
+      duelsWon: 0, duelsTotal: 0,
       interceptions: 0, clearances: 0, tackles: 0,
-      fouls: 0, fouls_suffered: 0,
-      distance_covered: 0, high_speed_distance: 0,
-      yellow_cards: 0, red_cards: 0,
+      fouls: 0, foulsSuffered: 0,
+      distanceCovered: 0, highSpeedDistance: 0,
+      yellowCards: 0, redCards: 0,
     });
   }
 
@@ -329,8 +331,8 @@ export default function PersonalStatsPage() {
     if (player.position) {
       availableCodes.push(player.position);
     }
-    if (player.alternative_positions) {
-      const alts = player.alternative_positions.split(',').map(p => p.trim()).filter(p => p);
+    if (player.alternativePositions) {
+      const alts = player.alternativePositions.split(',').map(p => p.trim()).filter(p => p);
       availableCodes.push(...alts);
     }
 
@@ -506,9 +508,9 @@ export default function PersonalStatsPage() {
               <h2 className="text-xl font-bold text-blaze-text">{selectedPlayerData.name}</h2>
               <p className="text-sm text-blaze-text-secondary">
                 {selectedPlayerData.position || 'No position'}
-                {selectedPlayerData.alternative_positions && (
+                {selectedPlayerData.alternativePositions && (
                   <span className="text-blaze-text-muted ml-2">
-                    (Alt: {selectedPlayerData.alternative_positions})
+                    (Alt: {selectedPlayerData.alternativePositions})
                   </span>
                 )}
               </p>
@@ -594,7 +596,7 @@ export default function PersonalStatsPage() {
 
                     {/* Expanded Match Rows */}
                     {expandedTeams.has(teamData.team) && teamData.matchStats.map(stat => {
-                      const matchId = stat.match_id;
+                      const matchId = stat.matchId;
                       const { firstHalf, secondHalf, hasHalfData } = getMatchStats(matchId, playerStats);
                       const isMatchExpanded = expandedMatches.has(matchId);
 
@@ -628,9 +630,9 @@ export default function PersonalStatsPage() {
                                 <span className="text-blaze-text-muted ml-2">
                                   ({stat.match && new Date(stat.match.date).toLocaleDateString()})
                                 </span>
-                                {stat.position_played && (
+                                {stat.positionPlayed && (
                                   <span className="ml-2 text-xs bg-blaze-green/20 text-blaze-green px-1.5 py-0.5 rounded">
-                                    {stat.position_played}
+                                    {stat.positionPlayed}
                                   </span>
                                 )}
                                 {hasHalfData && <span className="ml-2 text-xs bg-blaze-blue/20 text-blaze-blue px-1.5 py-0.5 rounded">½</span>}
@@ -642,25 +644,25 @@ export default function PersonalStatsPage() {
                               </div>
                             </td>
                             <td className="px-3 py-3 text-center">1</td>
-                            <td className="px-3 py-3 text-center">{stat.minutes_played}</td>
+                            <td className="px-3 py-3 text-center">{stat.minutesPlayed}</td>
                             <td className="px-3 py-3 text-center text-blaze-green">{stat.goals}</td>
                             <td className="px-3 py-3 text-center text-emerald-600">{(stat.xg || 0).toFixed(2)}</td>
                             <td className="px-3 py-3 text-center text-blue-600">{stat.assists}</td>
                             <td className="px-3 py-3 text-center">{stat.shots || 0}</td>
-                            <td className="px-3 py-3 text-center">{stat.shots_on_target || 0}</td>
-                            <td className="px-3 py-3 text-center">{formatPercent(stat.passes_completed, stat.passes_attempted)}</td>
-                            <td className="px-3 py-3 text-center">{formatPercent(stat.dribbles_completed || 0, stat.dribbles_attempted || 0)}</td>
-                            <td className="px-3 py-3 text-center">{formatPercent(stat.duels_won || 0, stat.duels_total || 0)}</td>
+                            <td className="px-3 py-3 text-center">{stat.shotsOnTarget || 0}</td>
+                            <td className="px-3 py-3 text-center">{formatPercent(stat.passesCompleted, stat.passesAttempted)}</td>
+                            <td className="px-3 py-3 text-center">{formatPercent(stat.dribblesCompleted || 0, stat.dribblesAttempted || 0)}</td>
+                            <td className="px-3 py-3 text-center">{formatPercent(stat.duelsWon || 0, stat.duelsTotal || 0)}</td>
                             <td className="px-3 py-3 text-center">{stat.interceptions || 0}</td>
                             <td className="px-3 py-3 text-center">{stat.clearances || 0}</td>
-                            <td className="px-3 py-3 text-center">{formatPercent(stat.tackles_won || 0, stat.tackles)}</td>
+                            <td className="px-3 py-3 text-center">{formatPercent(stat.tacklesWon || 0, stat.tackles)}</td>
                             <td className="px-3 py-3 text-center">{stat.fouls || 0}</td>
-                            <td className="px-3 py-3 text-center">{stat.fouls_suffered || 0}</td>
-                            <td className="px-3 py-3 text-center">{Math.round(stat.distance_covered)}</td>
-                            <td className="px-3 py-3 text-center">{Math.round(stat.high_speed_distance || 0)}</td>
-                            <td className="px-3 py-3 text-center">{formatMetersPerMin(stat.distance_covered, stat.minutes_played)}</td>
-                            <td className="px-3 py-3 text-center text-yellow-600">{stat.yellow_cards || 0}</td>
-                            <td className="px-3 py-3 text-center text-red-600">{stat.red_cards || 0}</td>
+                            <td className="px-3 py-3 text-center">{stat.foulsSuffered || 0}</td>
+                            <td className="px-3 py-3 text-center">{Math.round(stat.distanceCovered)}</td>
+                            <td className="px-3 py-3 text-center">{Math.round(stat.highSpeedDistance || 0)}</td>
+                            <td className="px-3 py-3 text-center">{formatMetersPerMin(stat.distanceCovered, stat.minutesPlayed)}</td>
+                            <td className="px-3 py-3 text-center text-yellow-600">{stat.yellowCards || 0}</td>
+                            <td className="px-3 py-3 text-center text-red-600">{stat.redCards || 0}</td>
                           </tr>
 
                           {/* Half breakdown rows */}
@@ -685,25 +687,25 @@ export default function PersonalStatsPage() {
                                 )}
                               </td>
                               <td className="px-3 py-2 text-center">-</td>
-                              <td className="px-3 py-2 text-center">{firstHalf.minutes_played}</td>
+                              <td className="px-3 py-2 text-center">{firstHalf.minutesPlayed}</td>
                               <td className="px-3 py-2 text-center text-blaze-green">{firstHalf.goals}</td>
                               <td className="px-3 py-2 text-center text-emerald-600">{(firstHalf.xg || 0).toFixed(2)}</td>
                               <td className="px-3 py-2 text-center text-blue-600">{firstHalf.assists}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.shots || 0}</td>
-                              <td className="px-3 py-2 text-center">{firstHalf.shots_on_target || 0}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.passes_completed, firstHalf.passes_attempted)}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.dribbles_completed || 0, firstHalf.dribbles_attempted || 0)}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.duels_won || 0, firstHalf.duels_total || 0)}</td>
+                              <td className="px-3 py-2 text-center">{firstHalf.shotsOnTarget || 0}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.passesCompleted, firstHalf.passesAttempted)}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.dribblesCompleted || 0, firstHalf.dribblesAttempted || 0)}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.duelsWon || 0, firstHalf.duelsTotal || 0)}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.interceptions || 0}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.clearances || 0}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.tackles_won || 0, firstHalf.tackles)}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(firstHalf.tacklesWon || 0, firstHalf.tackles)}</td>
                               <td className="px-3 py-2 text-center">{firstHalf.fouls || 0}</td>
-                              <td className="px-3 py-2 text-center">{firstHalf.fouls_suffered || 0}</td>
-                              <td className="px-3 py-2 text-center">{Math.round(firstHalf.distance_covered)}</td>
-                              <td className="px-3 py-2 text-center">{Math.round(firstHalf.high_speed_distance || 0)}</td>
-                              <td className="px-3 py-2 text-center">{formatMetersPerMin(firstHalf.distance_covered, firstHalf.minutes_played)}</td>
-                              <td className="px-3 py-2 text-center text-yellow-600">{firstHalf.yellow_cards || 0}</td>
-                              <td className="px-3 py-2 text-center text-red-600">{firstHalf.red_cards || 0}</td>
+                              <td className="px-3 py-2 text-center">{firstHalf.foulsSuffered || 0}</td>
+                              <td className="px-3 py-2 text-center">{Math.round(firstHalf.distanceCovered)}</td>
+                              <td className="px-3 py-2 text-center">{Math.round(firstHalf.highSpeedDistance || 0)}</td>
+                              <td className="px-3 py-2 text-center">{formatMetersPerMin(firstHalf.distanceCovered, firstHalf.minutesPlayed)}</td>
+                              <td className="px-3 py-2 text-center text-yellow-600">{firstHalf.yellowCards || 0}</td>
+                              <td className="px-3 py-2 text-center text-red-600">{firstHalf.redCards || 0}</td>
                             </tr>
                           )}
                           {isMatchExpanded && secondHalf && (
@@ -727,25 +729,25 @@ export default function PersonalStatsPage() {
                                 )}
                               </td>
                               <td className="px-3 py-2 text-center">-</td>
-                              <td className="px-3 py-2 text-center">{secondHalf.minutes_played}</td>
+                              <td className="px-3 py-2 text-center">{secondHalf.minutesPlayed}</td>
                               <td className="px-3 py-2 text-center text-blaze-green">{secondHalf.goals}</td>
                               <td className="px-3 py-2 text-center text-emerald-600">{(secondHalf.xg || 0).toFixed(2)}</td>
                               <td className="px-3 py-2 text-center text-blue-600">{secondHalf.assists}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.shots || 0}</td>
-                              <td className="px-3 py-2 text-center">{secondHalf.shots_on_target || 0}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.passes_completed, secondHalf.passes_attempted)}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.dribbles_completed || 0, secondHalf.dribbles_attempted || 0)}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.duels_won || 0, secondHalf.duels_total || 0)}</td>
+                              <td className="px-3 py-2 text-center">{secondHalf.shotsOnTarget || 0}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.passesCompleted, secondHalf.passesAttempted)}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.dribblesCompleted || 0, secondHalf.dribblesAttempted || 0)}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.duelsWon || 0, secondHalf.duelsTotal || 0)}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.interceptions || 0}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.clearances || 0}</td>
-                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.tackles_won || 0, secondHalf.tackles)}</td>
+                              <td className="px-3 py-2 text-center">{formatPercent(secondHalf.tacklesWon || 0, secondHalf.tackles)}</td>
                               <td className="px-3 py-2 text-center">{secondHalf.fouls || 0}</td>
-                              <td className="px-3 py-2 text-center">{secondHalf.fouls_suffered || 0}</td>
-                              <td className="px-3 py-2 text-center">{Math.round(secondHalf.distance_covered)}</td>
-                              <td className="px-3 py-2 text-center">{Math.round(secondHalf.high_speed_distance || 0)}</td>
-                              <td className="px-3 py-2 text-center">{formatMetersPerMin(secondHalf.distance_covered, secondHalf.minutes_played)}</td>
-                              <td className="px-3 py-2 text-center text-yellow-600">{secondHalf.yellow_cards || 0}</td>
-                              <td className="px-3 py-2 text-center text-red-600">{secondHalf.red_cards || 0}</td>
+                              <td className="px-3 py-2 text-center">{secondHalf.foulsSuffered || 0}</td>
+                              <td className="px-3 py-2 text-center">{Math.round(secondHalf.distanceCovered)}</td>
+                              <td className="px-3 py-2 text-center">{Math.round(secondHalf.highSpeedDistance || 0)}</td>
+                              <td className="px-3 py-2 text-center">{formatMetersPerMin(secondHalf.distanceCovered, secondHalf.minutesPlayed)}</td>
+                              <td className="px-3 py-2 text-center text-yellow-600">{secondHalf.yellowCards || 0}</td>
+                              <td className="px-3 py-2 text-center text-red-600">{secondHalf.redCards || 0}</td>
                             </tr>
                           )}
                         </>
@@ -797,7 +799,7 @@ export default function PersonalStatsPage() {
               ? allStats.find(s => s.id === highlightedStatId)
               : null;
             const highlightedMatch = highlightedStat
-              ? matches.find(m => m.id === highlightedStat.match_id)
+              ? matches.find(m => m.id === highlightedStat.matchId)
               : null;
 
             // Calculate percentages
@@ -814,14 +816,14 @@ export default function PersonalStatsPage() {
               );
             }
 
-            const passAccuracy = calcPercent(highlightedStat.passes_completed, highlightedStat.passes_attempted);
-            const longPassAccuracy = calcPercent(highlightedStat.long_passes_completed || 0, highlightedStat.long_passes_attempted || 0);
-            const dribbleSuccess = calcPercent(highlightedStat.dribbles_completed || 0, highlightedStat.dribbles_attempted || 0);
-            const duelWinRate = calcPercent(highlightedStat.duels_won || 0, highlightedStat.duels_total || 0);
-            const shotAccuracy = calcPercent(highlightedStat.shots_on_target || 0, highlightedStat.shots || 0);
-            const tackleSuccess = calcPercent(highlightedStat.tackles_won || 0, highlightedStat.tackles || 0);
-            const crossAccuracy = calcPercent(highlightedStat.crosses_completed || 0, highlightedStat.crosses_attempted || 0);
-            const finalThirdAccuracy = calcPercent(highlightedStat.passes_final_third_completed || 0, highlightedStat.passes_final_third_attempted || 0);
+            const passAccuracy = calcPercent(highlightedStat.passesCompleted, highlightedStat.passesAttempted);
+            const longPassAccuracy = calcPercent(highlightedStat.longPassesCompleted || 0, highlightedStat.longPassesAttempted || 0);
+            const dribbleSuccess = calcPercent(highlightedStat.dribblesCompleted || 0, highlightedStat.dribblesAttempted || 0);
+            const duelWinRate = calcPercent(highlightedStat.duelsWon || 0, highlightedStat.duelsTotal || 0);
+            const shotAccuracy = calcPercent(highlightedStat.shotsOnTarget || 0, highlightedStat.shots || 0);
+            const tackleSuccess = calcPercent(highlightedStat.tacklesWon || 0, highlightedStat.tackles || 0);
+            const crossAccuracy = calcPercent(highlightedStat.crossesCompleted || 0, highlightedStat.crossesAttempted || 0);
+            const finalThirdAccuracy = calcPercent(highlightedStat.passesFinalThirdCompleted || 0, highlightedStat.passesFinalThirdAttempted || 0);
 
             // Determine if this is a half stat or full match
             const periodLabel = highlightedStat.half === 1 ? '1st Half' : highlightedStat.half === 2 ? '2nd Half' : 'Full Match';
@@ -837,9 +839,9 @@ export default function PersonalStatsPage() {
                       <span className={`ml-2 text-xs px-2 py-0.5 rounded font-medium ${periodColor}`}>
                         {periodLabel}
                       </span>
-                      {highlightedStat.position_played && (
+                      {highlightedStat.positionPlayed && (
                         <span className="ml-2 text-xs bg-blaze-green/20 text-blaze-green px-2 py-0.5 rounded">
-                          {highlightedStat.position_played}
+                          {highlightedStat.positionPlayed}
                         </span>
                       )}
                     </p>
@@ -856,49 +858,49 @@ export default function PersonalStatsPage() {
                   <CircleProgress
                     percentage={passAccuracy}
                     label="Pass Accuracy"
-                    sublabel={`${highlightedStat.passes_completed}/${highlightedStat.passes_attempted}`}
+                    sublabel={`${highlightedStat.passesCompleted}/${highlightedStat.passesAttempted}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={longPassAccuracy}
                     label="Long Pass"
-                    sublabel={`${highlightedStat.long_passes_completed || 0}/${highlightedStat.long_passes_attempted || 0}`}
+                    sublabel={`${highlightedStat.longPassesCompleted || 0}/${highlightedStat.longPassesAttempted || 0}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={crossAccuracy}
                     label="Cross Accuracy"
-                    sublabel={`${highlightedStat.crosses_completed || 0}/${highlightedStat.crosses_attempted || 0}`}
+                    sublabel={`${highlightedStat.crossesCompleted || 0}/${highlightedStat.crossesAttempted || 0}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={finalThirdAccuracy}
                     label="Final Third"
-                    sublabel={`${highlightedStat.passes_final_third_completed || 0}/${highlightedStat.passes_final_third_attempted || 0}`}
+                    sublabel={`${highlightedStat.passesFinalThirdCompleted || 0}/${highlightedStat.passesFinalThirdAttempted || 0}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={dribbleSuccess}
                     label="Dribble Success"
-                    sublabel={`${highlightedStat.dribbles_completed || 0}/${highlightedStat.dribbles_attempted || 0}`}
+                    sublabel={`${highlightedStat.dribblesCompleted || 0}/${highlightedStat.dribblesAttempted || 0}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={duelWinRate}
                     label="Duel Win Rate"
-                    sublabel={`${highlightedStat.duels_won || 0}/${highlightedStat.duels_total || 0}`}
+                    sublabel={`${highlightedStat.duelsWon || 0}/${highlightedStat.duelsTotal || 0}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={shotAccuracy}
                     label="Shot Accuracy"
-                    sublabel={`${highlightedStat.shots_on_target || 0}/${highlightedStat.shots || 0}`}
+                    sublabel={`${highlightedStat.shotsOnTarget || 0}/${highlightedStat.shots || 0}`}
                     color="auto"
                   />
                   <CircleProgress
                     percentage={tackleSuccess}
                     label="Tackle Success"
-                    sublabel={`${highlightedStat.tackles_won || 0}/${highlightedStat.tackles || 0}`}
+                    sublabel={`${highlightedStat.tacklesWon || 0}/${highlightedStat.tackles || 0}`}
                     color="auto"
                   />
                 </div>
@@ -926,15 +928,15 @@ export default function PersonalStatsPage() {
                     <p className="text-xs text-blaze-text-muted">Clearances</p>
                   </div>
                   <div className="bg-blaze-surface rounded-lg p-3 text-center">
-                    <p className="text-2xl font-bold text-blaze-text">{Math.round(highlightedStat.distance_covered)}m</p>
+                    <p className="text-2xl font-bold text-blaze-text">{Math.round(highlightedStat.distanceCovered)}m</p>
                     <p className="text-xs text-blaze-text-muted">Distance</p>
                   </div>
                   <div className="bg-blaze-surface rounded-lg p-3 text-center">
-                    <p className="text-2xl font-bold text-yellow-500">{highlightedStat.yellow_cards || 0}</p>
+                    <p className="text-2xl font-bold text-yellow-500">{highlightedStat.yellowCards || 0}</p>
                     <p className="text-xs text-blaze-text-muted">Yellow</p>
                   </div>
                   <div className="bg-blaze-surface rounded-lg p-3 text-center">
-                    <p className="text-2xl font-bold text-red-500">{highlightedStat.red_cards || 0}</p>
+                    <p className="text-2xl font-bold text-red-500">{highlightedStat.redCards || 0}</p>
                     <p className="text-xs text-blaze-text-muted">Red</p>
                   </div>
                 </div>
@@ -1012,7 +1014,7 @@ export default function PersonalStatsPage() {
                   <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Match</label>
                   <select
                     value={selectedMatch || ''}
-                    onChange={(e) => setSelectedMatch(Number(e.target.value))}
+                    onChange={(e) => setSelectedMatch(e.target.value || null)}
                     className="w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text"
                   >
                     <option value="">Select match</option>
@@ -1084,7 +1086,7 @@ export default function PersonalStatsPage() {
               </div>
 
               <div className="grid grid-cols-5 gap-3">
-                <StatInput label="Minutes" value={newStats.minutes_played} onChange={(v) => setNewStats({...newStats, minutes_played: v})} />
+                <StatInput label="Minutes" value={newStats.minutesPlayed} onChange={(v) => setNewStats({...newStats, minutesPlayed: v})} />
                 <StatInput label="Goals" value={newStats.goals} onChange={(v) => setNewStats({...newStats, goals: v})} />
                 <StatInput label="xG" value={newStats.xg} onChange={(v) => setNewStats({...newStats, xg: v})} step={0.01} />
                 <StatInput label="Assists" value={newStats.assists} onChange={(v) => setNewStats({...newStats, assists: v})} />
@@ -1094,20 +1096,20 @@ export default function PersonalStatsPage() {
               <div className="border-t border-blaze-border pt-4">
                 <p className="text-sm font-medium text-blaze-text-secondary mb-2">Passing</p>
                 <div className="grid grid-cols-4 gap-3">
-                  <StatInput label="Pass Comp" value={newStats.passes_completed} onChange={(v) => setNewStats({...newStats, passes_completed: v})} />
-                  <StatInput label="Pass Att" value={newStats.passes_attempted} onChange={(v) => setNewStats({...newStats, passes_attempted: v})} />
-                  <StatInput label="Long Comp" value={newStats.long_passes_completed} onChange={(v) => setNewStats({...newStats, long_passes_completed: v})} />
-                  <StatInput label="Long Att" value={newStats.long_passes_attempted} onChange={(v) => setNewStats({...newStats, long_passes_attempted: v})} />
+                  <StatInput label="Pass Comp" value={newStats.passesCompleted} onChange={(v) => setNewStats({...newStats, passesCompleted: v})} />
+                  <StatInput label="Pass Att" value={newStats.passesAttempted} onChange={(v) => setNewStats({...newStats, passesAttempted: v})} />
+                  <StatInput label="Long Comp" value={newStats.longPassesCompleted} onChange={(v) => setNewStats({...newStats, longPassesCompleted: v})} />
+                  <StatInput label="Long Att" value={newStats.longPassesAttempted} onChange={(v) => setNewStats({...newStats, longPassesAttempted: v})} />
                 </div>
               </div>
 
               <div className="border-t border-blaze-border pt-4">
                 <p className="text-sm font-medium text-blaze-text-secondary mb-2">Dribbles & Duels</p>
                 <div className="grid grid-cols-4 gap-3">
-                  <StatInput label="Drb Comp" value={newStats.dribbles_completed} onChange={(v) => setNewStats({...newStats, dribbles_completed: v})} />
-                  <StatInput label="Drb Att" value={newStats.dribbles_attempted} onChange={(v) => setNewStats({...newStats, dribbles_attempted: v})} />
-                  <StatInput label="Duels Won" value={newStats.duels_won} onChange={(v) => setNewStats({...newStats, duels_won: v})} />
-                  <StatInput label="Duels Total" value={newStats.duels_total} onChange={(v) => setNewStats({...newStats, duels_total: v})} />
+                  <StatInput label="Drb Comp" value={newStats.dribblesCompleted} onChange={(v) => setNewStats({...newStats, dribblesCompleted: v})} />
+                  <StatInput label="Drb Att" value={newStats.dribblesAttempted} onChange={(v) => setNewStats({...newStats, dribblesAttempted: v})} />
+                  <StatInput label="Duels Won" value={newStats.duelsWon} onChange={(v) => setNewStats({...newStats, duelsWon: v})} />
+                  <StatInput label="Duels Total" value={newStats.duelsTotal} onChange={(v) => setNewStats({...newStats, duelsTotal: v})} />
                 </div>
               </div>
 
@@ -1117,17 +1119,17 @@ export default function PersonalStatsPage() {
                   <StatInput label="Interceptions" value={newStats.interceptions} onChange={(v) => setNewStats({...newStats, interceptions: v})} />
                   <StatInput label="Clearances" value={newStats.clearances} onChange={(v) => setNewStats({...newStats, clearances: v})} />
                   <StatInput label="Fouls" value={newStats.fouls} onChange={(v) => setNewStats({...newStats, fouls: v})} />
-                  <StatInput label="Fouls Suff" value={newStats.fouls_suffered} onChange={(v) => setNewStats({...newStats, fouls_suffered: v})} />
+                  <StatInput label="Fouls Suff" value={newStats.foulsSuffered} onChange={(v) => setNewStats({...newStats, foulsSuffered: v})} />
                 </div>
               </div>
 
               <div className="border-t border-blaze-border pt-4">
                 <p className="text-sm font-medium text-blaze-text-secondary mb-2">Physical & Cards</p>
                 <div className="grid grid-cols-4 gap-3">
-                  <StatInput label="Distance (m)" value={newStats.distance_covered} onChange={(v) => setNewStats({...newStats, distance_covered: v})} step={100} />
-                  <StatInput label="HSR (m)" value={newStats.high_speed_distance} onChange={(v) => setNewStats({...newStats, high_speed_distance: v})} step={10} />
-                  <StatInput label="Yellow" value={newStats.yellow_cards} onChange={(v) => setNewStats({...newStats, yellow_cards: v})} />
-                  <StatInput label="Red" value={newStats.red_cards} onChange={(v) => setNewStats({...newStats, red_cards: v})} />
+                  <StatInput label="Distance (m)" value={newStats.distanceCovered} onChange={(v) => setNewStats({...newStats, distanceCovered: v})} step={100} />
+                  <StatInput label="HSR (m)" value={newStats.highSpeedDistance} onChange={(v) => setNewStats({...newStats, highSpeedDistance: v})} step={10} />
+                  <StatInput label="Yellow" value={newStats.yellowCards} onChange={(v) => setNewStats({...newStats, yellowCards: v})} />
+                  <StatInput label="Red" value={newStats.redCards} onChange={(v) => setNewStats({...newStats, redCards: v})} />
                 </div>
               </div>
             </div>

@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Plus, Trophy, Target, Shield, Percent, Calendar as CalendarIcon, X, Users, Zap, CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { teamAPI, matchesAPI, statsAPI, playersAPI, leagueAPI, authAPI, TeamPlayerStats, Match, PlayerStats, Player, LeagueTable, MatchCreate, Team } from '@/lib/api';
+import { teamAPI, matchesAPI, statsAPI, playersAPI, leagueAPI, teamsAPI, TeamPlayerStats, Match, PlayerStats, Player, LeagueTable, MatchCreate, Team } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 
 export default function HomePage() {
   const router = useRouter();
   const { user, isPlayer, isCoach, isAdmin } = useAuth();
+  const { hasCapability } = usePermissions();
+  const showCoachView = hasCapability('viewCoachDashboard');
   const [teamStats, setTeamStats] = useState<TeamPlayerStats[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [allStats, setAllStats] = useState<PlayerStats[]>([]);
@@ -26,8 +29,8 @@ export default function HomePage() {
     date: '',
     opponent: '',
     team: 'School Varsity',
-    home_score: 0,
-    away_score: 0,
+    homeScore: 0,
+    awayScore: 0,
     venue: '',
   });
 
@@ -68,8 +71,8 @@ export default function HomePage() {
       try {
         let teamName: string | undefined;
 
-        if (isCoach || isAdmin) {
-          // Coaches/admins use selectedTeam
+        if (showCoachView) {
+          // Coach dashboard view uses selectedTeam
           teamName = selectedTeam?.name;
         } else if (user?.team) {
           // Players use their assigned team
@@ -84,20 +87,20 @@ export default function HomePage() {
       }
     }
     fetchLeagueTables();
-  }, [selectedTeam, user, isCoach, isAdmin]);
+  }, [selectedTeam, user, showCoachView]);
 
   // Fetch coach's teams
   useEffect(() => {
     async function fetchCoachTeams() {
-      if (!isCoach && !isAdmin) return;
+      if (!showCoachView || !user?.id) return;
       try {
-        const teams = await authAPI.getMyTeams();
+        const teams = await teamsAPI.getMyTeams(user.id);
         setCoachTeams(teams);
         if (teams.length > 0 && !selectedTeam) {
           setSelectedTeam(teams[0]);
         }
-        // Show modal if coach has no teams
-        if ((isCoach || isAdmin) && teams.length === 0) {
+        // Show modal if coach has no teams (but not for admins — they can work without a team)
+        if (isCoach && !isAdmin && teams.length === 0) {
           setShowJoinTeamModal(true);
         }
       } catch (error) {
@@ -105,16 +108,16 @@ export default function HomePage() {
       }
     }
     fetchCoachTeams();
-  }, [isCoach, isAdmin]);
+  }, [showCoachView, isCoach, isAdmin, user]);
 
   // Handle joining a team
   async function handleJoinTeam(e: React.FormEvent) {
     e.preventDefault();
     setJoinError('');
-    if (!teamCode.trim()) return;
+    if (!teamCode.trim() || !user?.id) return;
 
     try {
-      const team = await authAPI.joinTeam(teamCode.trim());
+      const team = await teamsAPI.joinTeam(teamCode.trim(), user.id, isAdmin ? 'admin' : 'coach');
       setCoachTeams(prev => [...prev, team]);
       setSelectedTeam(team);
       setShowJoinTeamModal(false);
@@ -126,20 +129,20 @@ export default function HomePage() {
 
   // Calculate team KPIs
   const totalMatches = matches.length;
-  const wins = matches.filter(m => m.home_score > m.away_score).length;
-  const draws = matches.filter(m => m.home_score === m.away_score).length;
-  const losses = matches.filter(m => m.home_score < m.away_score).length;
-  const goalsFor = matches.reduce((sum, m) => sum + m.home_score, 0);
-  const goalsAgainst = matches.reduce((sum, m) => sum + m.away_score, 0);
+  const wins = matches.filter(m => m.homeScore > m.awayScore).length;
+  const draws = matches.filter(m => m.homeScore === m.awayScore).length;
+  const losses = matches.filter(m => m.homeScore < m.awayScore).length;
+  const goalsFor = matches.reduce((sum, m) => sum + m.homeScore, 0);
+  const goalsAgainst = matches.reduce((sum, m) => sum + m.awayScore, 0);
   const totalPoints = (wins * 3) + draws;
   const pointsPerGame = totalMatches > 0 ? (totalPoints / totalMatches).toFixed(2) : '0.00';
-  const cleanSheets = matches.filter(m => m.away_score === 0).length;
+  const cleanSheets = matches.filter(m => m.awayScore === 0).length;
 
   // Calculate average possession (mock - would need real data)
   const avgPossession = 52; // Placeholder - you'd calculate this from actual possession data
 
   // Build player stats for carousel
-  const playerStatsMap = new Map<number, {
+  const playerStatsMap = new Map<string, {
     goals: number;
     assists: number;
     passesCompleted: number;
@@ -148,24 +151,24 @@ export default function HomePage() {
     tacklesWon: number;
     xg: number;
     minutes: number;
-    matches: Set<number>;
+    matches: Set<string>;
   }>();
 
   allStats.forEach(stat => {
-    const existing = playerStatsMap.get(stat.player_id) || {
+    const existing = playerStatsMap.get(stat.playerId) || {
       goals: 0, assists: 0, passesCompleted: 0, passesAttempted: 0,
-      tackles: 0, tacklesWon: 0, xg: 0, minutes: 0, matches: new Set<number>()
+      tackles: 0, tacklesWon: 0, xg: 0, minutes: 0, matches: new Set<string>()
     };
     existing.goals += stat.goals;
     existing.assists += stat.assists;
-    existing.passesCompleted += stat.passes_completed;
-    existing.passesAttempted += stat.passes_attempted;
+    existing.passesCompleted += stat.passesCompleted;
+    existing.passesAttempted += stat.passesAttempted;
     existing.tackles += stat.tackles;
-    existing.tacklesWon += stat.tackles_won;
+    existing.tacklesWon += stat.tacklesWon;
     existing.xg += stat.xg || 0;
-    existing.minutes += stat.minutes_played;
-    existing.matches.add(stat.match_id);
-    playerStatsMap.set(stat.player_id, existing);
+    existing.minutes += stat.minutesPlayed;
+    existing.matches.add(stat.matchId);
+    playerStatsMap.set(stat.playerId, existing);
   });
 
   const playersWithStats = players.map(player => {
@@ -256,8 +259,8 @@ export default function HomePage() {
         date: '',
         opponent: '',
         team: 'School Varsity',
-        home_score: 0,
-        away_score: 0,
+        homeScore: 0,
+        awayScore: 0,
         venue: '',
       });
     } catch (error) {
@@ -265,7 +268,7 @@ export default function HomePage() {
     }
   }
 
-  const showCoachView = isCoach || isAdmin;
+  // showCoachView already defined from hasCapability('viewCoachDashboard')
 
   if (loading) {
     return (
@@ -297,7 +300,7 @@ export default function HomePage() {
                   <select
                     value={selectedTeam?.id || ''}
                     onChange={(e) => {
-                      const team = coachTeams.find(t => t.id === Number(e.target.value));
+                      const team = coachTeams.find(t => t.id === e.target.value);
                       setSelectedTeam(team || null);
                     }}
                     className="px-3 py-1 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text text-sm focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
@@ -588,7 +591,7 @@ export default function HomePage() {
                                 Scheduled
                               </span>
                             ) : (
-                              <span className="text-blaze-text font-bold">{match.home_score}-{match.away_score}</span>
+                              <span className="text-blaze-text font-bold">{match.homeScore}-{match.awayScore}</span>
                             )}
                           </div>
                         );
@@ -617,7 +620,7 @@ export default function HomePage() {
                             {upcoming ? (
                               <span className="text-xs text-yellow-400">Scheduled</span>
                             ) : (
-                              <span className="text-blaze-text-muted">{match.home_score}-{match.away_score}</span>
+                              <span className="text-blaze-text-muted">{match.homeScore}-{match.awayScore}</span>
                             )}
                           </div>
                         );
@@ -661,25 +664,25 @@ export default function HomePage() {
                   {leagueTables[0].standings.map((standing) => (
                     <tr
                       key={standing.id}
-                      className={`border-b border-blaze-border last:border-0 ${standing.is_our_team ? 'bg-blaze-blue/10' : ''}`}
+                      className={`border-b border-blaze-border last:border-0 ${standing.isOurTeam ? 'bg-blaze-blue/10' : ''}`}
                     >
                       <td className="py-2 px-2 text-blaze-text">{standing.position}</td>
-                      <td className={`py-2 px-2 truncate max-w-[120px] ${standing.is_our_team ? 'text-blaze-blue font-medium' : 'text-blaze-text'}`}>
-                        {standing.team_name}
+                      <td className={`py-2 px-2 truncate max-w-[120px] ${standing.isOurTeam ? 'text-blaze-blue font-medium' : 'text-blaze-text'}`}>
+                        {standing.teamName}
                       </td>
                       <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.played}</td>
                       <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.won}</td>
                       <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.drawn}</td>
                       <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.lost}</td>
                       <td className="text-center py-2 px-2 text-blaze-text-secondary">
-                        {standing.goal_difference >= 0 ? '+' : ''}{standing.goal_difference}
+                        {standing.goalDifference >= 0 ? '+' : ''}{standing.goalDifference}
                       </td>
                       <td className="text-center py-2 px-2 font-medium text-blaze-text">{standing.points}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              <p className="text-xs text-blaze-text-muted mt-2">{leagueTables[0].league_name}</p>
+              <p className="text-xs text-blaze-text-muted mt-2">{leagueTables[0].leagueName}</p>
             </div>
           ) : (
             <div className="text-center py-8 text-blaze-text-muted">
@@ -703,8 +706,8 @@ export default function HomePage() {
               >
                 <div className="flex items-center gap-3">
                   <span className={`w-2 h-2 rounded-full ${
-                    match.home_score > match.away_score ? 'bg-blaze-green' :
-                    match.home_score < match.away_score ? 'bg-red-500' : 'bg-yellow-500'
+                    match.homeScore > match.awayScore ? 'bg-blaze-green' :
+                    match.homeScore < match.awayScore ? 'bg-red-500' : 'bg-yellow-500'
                   }`} />
                   <div>
                     <p className="font-medium text-blaze-text">vs {match.opponent}</p>
@@ -714,13 +717,13 @@ export default function HomePage() {
                   </div>
                 </div>
                 <div className="text-right">
-                  <p className="text-xl font-bold text-blaze-text">{match.home_score} - {match.away_score}</p>
+                  <p className="text-xl font-bold text-blaze-text">{match.homeScore} - {match.awayScore}</p>
                   <p className={`text-xs font-medium ${
-                    match.home_score > match.away_score ? 'text-blaze-green' :
-                    match.home_score < match.away_score ? 'text-red-400' : 'text-yellow-400'
+                    match.homeScore > match.awayScore ? 'text-blaze-green' :
+                    match.homeScore < match.awayScore ? 'text-red-400' : 'text-yellow-400'
                   }`}>
-                    {match.home_score > match.away_score ? 'WIN' :
-                     match.home_score < match.away_score ? 'LOSS' : 'DRAW'}
+                    {match.homeScore > match.awayScore ? 'WIN' :
+                     match.homeScore < match.awayScore ? 'LOSS' : 'DRAW'}
                   </p>
                 </div>
               </button>
@@ -794,8 +797,8 @@ export default function HomePage() {
                   <input
                     type="number"
                     min="0"
-                    value={newMatch.home_score}
-                    onChange={(e) => setNewMatch({ ...newMatch, home_score: parseInt(e.target.value) || 0 })}
+                    value={newMatch.homeScore}
+                    onChange={(e) => setNewMatch({ ...newMatch, homeScore: parseInt(e.target.value) || 0 })}
                     className="w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                   />
                 </div>
@@ -804,8 +807,8 @@ export default function HomePage() {
                   <input
                     type="number"
                     min="0"
-                    value={newMatch.away_score}
-                    onChange={(e) => setNewMatch({ ...newMatch, away_score: parseInt(e.target.value) || 0 })}
+                    value={newMatch.awayScore}
+                    onChange={(e) => setNewMatch({ ...newMatch, awayScore: parseInt(e.target.value) || 0 })}
                     className="w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                   />
                 </div>
@@ -836,11 +839,9 @@ export default function HomePage() {
           <div className="bg-blaze-surface rounded-xl border border-blaze-border p-6 w-full max-w-md">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-bold text-blaze-text">Join a Team</h2>
-              {coachTeams.length > 0 && (
-                <button onClick={() => setShowJoinTeamModal(false)} className="text-blaze-text-muted hover:text-blaze-text">
-                  <X className="w-5 h-5" />
-                </button>
-              )}
+              <button onClick={() => setShowJoinTeamModal(false)} className="text-blaze-text-muted hover:text-blaze-text">
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
             {coachTeams.length === 0 && (
@@ -878,19 +879,17 @@ export default function HomePage() {
               )}
 
               <div className="flex justify-end space-x-3 pt-4">
-                {coachTeams.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowJoinTeamModal(false);
-                      setTeamCode('');
-                      setJoinError('');
-                    }}
-                    className="px-4 py-2 text-blaze-text-secondary hover:text-blaze-text transition-colors"
-                  >
-                    Cancel
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowJoinTeamModal(false);
+                    setTeamCode('');
+                    setJoinError('');
+                  }}
+                  className="px-4 py-2 text-blaze-text-secondary hover:text-blaze-text transition-colors"
+                >
+                  {coachTeams.length > 0 ? 'Cancel' : 'Skip for now'}
+                </button>
                 <button
                   type="submit"
                   className="px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light transition-all"
@@ -910,7 +909,7 @@ export default function HomePage() {
                         <Users className="w-4 h-4 text-blaze-blue" />
                         <span className="text-sm text-blaze-text">{team.name}</span>
                       </div>
-                      <span className="text-xs text-blaze-text-muted font-mono">{team.team_code}</span>
+                      <span className="text-xs text-blaze-text-muted font-mono">{team.teamCode}</span>
                     </div>
                   ))}
                 </div>
@@ -988,11 +987,11 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
     });
   }
 
-  const currentPlayer = user?.player_id ? players.find(p => p.id === user.player_id) : null;
-  const myStats = user?.player_id ? allStats.filter(s => s.player_id === user.player_id) : [];
+  const currentPlayer = user?.playerId ? players.find(p => p.id === user.playerId) : null;
+  const myStats = user?.playerId ? allStats.filter(s => s.playerId === user.playerId) : [];
 
   // Get unique teams from matches
-  const teams = [...new Set(matches.map(m => m.team))];
+  const teams = Array.from(new Set(matches.map(m => m.team)));
   const currentTeamForKpi = teams[teamKpiIndex] || teams[0];
 
   // Filter matches by team for KPIs
@@ -1018,26 +1017,26 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
 
   // Calculate team KPIs for selected team
   const totalMatches = teamMatches.length;
-  const wins = teamMatches.filter(m => m.home_score > m.away_score).length;
-  const draws = teamMatches.filter(m => m.home_score === m.away_score).length;
-  const losses = teamMatches.filter(m => m.home_score < m.away_score).length;
-  const goalsFor = teamMatches.reduce((sum, m) => sum + m.home_score, 0);
-  const goalsAgainst = teamMatches.reduce((sum, m) => sum + m.away_score, 0);
+  const wins = teamMatches.filter(m => m.homeScore > m.awayScore).length;
+  const draws = teamMatches.filter(m => m.homeScore === m.awayScore).length;
+  const losses = teamMatches.filter(m => m.homeScore < m.awayScore).length;
+  const goalsFor = teamMatches.reduce((sum, m) => sum + m.homeScore, 0);
+  const goalsAgainst = teamMatches.reduce((sum, m) => sum + m.awayScore, 0);
   const totalPoints = (wins * 3) + draws;
   const pointsPerGame = totalMatches > 0 ? (totalPoints / totalMatches).toFixed(2) : '0.00';
-  const cleanSheets = teamMatches.filter(m => m.away_score === 0).length;
+  const cleanSheets = teamMatches.filter(m => m.awayScore === 0).length;
 
   // My personal stats
   const myGoals = myStats.reduce((sum, s) => sum + s.goals, 0);
   const myAssists = myStats.reduce((sum, s) => sum + s.assists, 0);
-  const myMatchCount = new Set(myStats.map(s => s.match_id)).size;
-  const myMinutes = myStats.reduce((sum, s) => sum + s.minutes_played, 0);
-  const myPassesCompleted = myStats.reduce((sum, s) => sum + s.passes_completed, 0);
-  const myPassesAttempted = myStats.reduce((sum, s) => sum + s.passes_attempted, 0);
+  const myMatchCount = new Set(myStats.map(s => s.matchId)).size;
+  const myMinutes = myStats.reduce((sum, s) => sum + s.minutesPlayed, 0);
+  const myPassesCompleted = myStats.reduce((sum, s) => sum + s.passesCompleted, 0);
+  const myPassesAttempted = myStats.reduce((sum, s) => sum + s.passesAttempted, 0);
   const myPassAccuracy = myPassesAttempted > 0 ? Math.round((myPassesCompleted / myPassesAttempted) * 100) : 0;
   const myXg = myStats.reduce((sum, s) => sum + (s.xg || 0), 0);
   const myTackles = myStats.reduce((sum, s) => sum + s.tackles, 0);
-  const myTacklesWon = myStats.reduce((sum, s) => sum + s.tackles_won, 0);
+  const myTacklesWon = myStats.reduce((sum, s) => sum + s.tacklesWon, 0);
   const myTackleSuccess = myTackles > 0 ? Math.round((myTacklesWon / myTackles) * 100) : 0;
 
   // Calendar helpers
@@ -1449,7 +1448,7 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
                             {upcoming ? (
                               <span className="text-xs text-yellow-400 font-medium">Scheduled</span>
                             ) : (
-                              <span className="text-blaze-text font-bold">{match.home_score}-{match.away_score}</span>
+                              <span className="text-blaze-text font-bold">{match.homeScore}-{match.awayScore}</span>
                             )}
                           </div>
                         );
@@ -1479,7 +1478,7 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
                           {isMatchUpcoming(match) ? (
                             <span className="text-xs text-yellow-400">Scheduled</span>
                           ) : (
-                            <span className="text-blaze-text-muted">{match.home_score}-{match.away_score}</span>
+                            <span className="text-blaze-text-muted">{match.homeScore}-{match.awayScore}</span>
                           )}
                         </div>
                       ))
@@ -1521,7 +1520,7 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
 
           {currentLeagueTable && currentLeagueTable.standings.length > 0 ? (
             <>
-              <p className="text-sm text-blaze-blue mb-3">{currentLeagueTable.league_name} - {currentLeagueTable.our_team}</p>
+              <p className="text-sm text-blaze-blue mb-3">{currentLeagueTable.leagueName} - {currentLeagueTable.ourTeam}</p>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -1540,18 +1539,18 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
                     {currentLeagueTable.standings.map((standing) => (
                       <tr
                         key={standing.id}
-                        className={`border-b border-blaze-border last:border-0 ${standing.is_our_team ? 'bg-blaze-blue/10' : ''}`}
+                        className={`border-b border-blaze-border last:border-0 ${standing.isOurTeam ? 'bg-blaze-blue/10' : ''}`}
                       >
                         <td className="py-2 px-2 text-blaze-text">{standing.position}</td>
-                        <td className={`py-2 px-2 truncate max-w-[120px] ${standing.is_our_team ? 'text-blaze-blue font-medium' : 'text-blaze-text'}`}>
-                          {standing.team_name}
+                        <td className={`py-2 px-2 truncate max-w-[120px] ${standing.isOurTeam ? 'text-blaze-blue font-medium' : 'text-blaze-text'}`}>
+                          {standing.teamName}
                         </td>
                         <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.played}</td>
                         <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.won}</td>
                         <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.drawn}</td>
                         <td className="text-center py-2 px-2 text-blaze-text-secondary">{standing.lost}</td>
                         <td className="text-center py-2 px-2 text-blaze-text-secondary">
-                          {standing.goal_difference >= 0 ? '+' : ''}{standing.goal_difference}
+                          {standing.goalDifference >= 0 ? '+' : ''}{standing.goalDifference}
                         </td>
                         <td className="text-center py-2 px-2 font-medium text-blaze-text">{standing.points}</td>
                       </tr>
@@ -1594,13 +1593,13 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
                       </span>
                     ) : (
                       <>
-                        <p className="text-xl font-bold text-blaze-text">{match.home_score} - {match.away_score}</p>
+                        <p className="text-xl font-bold text-blaze-text">{match.homeScore} - {match.awayScore}</p>
                         <p className={`text-xs font-medium ${
-                          match.home_score > match.away_score ? 'text-blaze-green' :
-                          match.home_score < match.away_score ? 'text-red-400' : 'text-yellow-400'
+                          match.homeScore > match.awayScore ? 'text-blaze-green' :
+                          match.homeScore < match.awayScore ? 'text-red-400' : 'text-yellow-400'
                         }`}>
-                          {match.home_score > match.away_score ? 'WIN' :
-                           match.home_score < match.away_score ? 'LOSS' : 'DRAW'}
+                          {match.homeScore > match.awayScore ? 'WIN' :
+                           match.homeScore < match.awayScore ? 'LOSS' : 'DRAW'}
                         </p>
                       </>
                     )}

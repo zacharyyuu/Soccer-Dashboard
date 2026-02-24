@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 import secrets
-import hashlib
+import os
 
 from database import get_db
 import models
@@ -13,14 +13,57 @@ import schemas
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 security = HTTPBearer(auto_error=False)
 
-# Simple token storage (in production, use Redis or database)
+# Legacy: Simple token storage (in production, use Redis or database)
 # Maps token -> user_id
 active_tokens: dict[str, int] = {}
+
+# Firebase Admin SDK (initialized lazily)
+_firebase_app = None
+
+
+def _init_firebase():
+    """Lazily initialize Firebase Admin SDK"""
+    global _firebase_app
+    if _firebase_app is not None:
+        return
+
+    try:
+        import firebase_admin
+        from firebase_admin import credentials
+
+        cred_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        project_id = os.environ.get("FIREBASE_PROJECT_ID")
+
+        if cred_path:
+            cred = credentials.Certificate(cred_path)
+            _firebase_app = firebase_admin.initialize_app(cred)
+        elif project_id:
+            _firebase_app = firebase_admin.initialize_app(options={"projectId": project_id})
+        else:
+            # No Firebase config — legacy-only mode
+            _firebase_app = False  # Sentinel: tried but no config
+    except Exception as e:
+        print(f"Firebase Admin init skipped: {e}")
+        _firebase_app = False
+
+
+def verify_firebase_token(token: str) -> Optional[dict]:
+    """Verify a Firebase ID token and return the decoded claims, or None."""
+    _init_firebase()
+    if _firebase_app is False:
+        return None
+
+    try:
+        from firebase_admin import auth as firebase_auth
+        decoded = firebase_auth.verify_id_token(token)
+        return decoded
+    except Exception:
+        return None
 
 
 def generate_access_code() -> str:
     """Generate a 6-character alphanumeric access code"""
-    chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # Exclude confusing chars like 0, O, 1, I
+    chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return ''.join(secrets.choice(chars) for _ in range(6))
 
 
@@ -33,13 +76,25 @@ def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: Session = Depends(get_db)
 ) -> Optional[models.User]:
-    """Get current user from token, returns None if not authenticated"""
+    """Get current user from token (supports both Firebase and legacy tokens)"""
     if not credentials:
         return None
 
     token = credentials.credentials
-    user_id = active_tokens.get(token)
 
+    # Try Firebase ID token first
+    firebase_claims = verify_firebase_token(token)
+    if firebase_claims:
+        uid = firebase_claims.get("uid")
+        # Look up user by email (Firebase UID isn't stored in legacy DB)
+        email = firebase_claims.get("email")
+        if email:
+            user = db.query(models.User).filter(models.User.email == email).first()
+            return user
+        return None
+
+    # Fall back to legacy token
+    user_id = active_tokens.get(token)
     if not user_id:
         return None
 
@@ -51,7 +106,7 @@ def require_auth(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ) -> models.User:
-    """Require authentication, raises 401 if not authenticated"""
+    """Require authentication (supports both Firebase and legacy tokens)"""
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -60,8 +115,23 @@ def require_auth(
         )
 
     token = credentials.credentials
-    user_id = active_tokens.get(token)
 
+    # Try Firebase ID token first
+    firebase_claims = verify_firebase_token(token)
+    if firebase_claims:
+        email = firebase_claims.get("email")
+        if email:
+            user = db.query(models.User).filter(models.User.email == email).first()
+            if user:
+                return user
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Firebase user not found in database",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Fall back to legacy token
+    user_id = active_tokens.get(token)
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -92,10 +162,11 @@ def require_role(allowed_roles: list[str]):
     return role_checker
 
 
+# ============== LEGACY AUTH ENDPOINTS (kept for access code fallback) ==============
+
 @router.post("/register", response_model=schemas.UserResponse)
 def register(user_data: schemas.UserRegister, db: Session = Depends(get_db)):
-    """Register a new player (pending approval)"""
-    # Check if email already exists
+    """Register a new player (pending approval) — legacy access code flow"""
     existing = db.query(models.User).filter(models.User.email == user_data.email).first()
     if existing:
         raise HTTPException(
@@ -103,7 +174,6 @@ def register(user_data: schemas.UserRegister, db: Session = Depends(get_db)):
             detail="Email already registered"
         )
 
-    # Validate team codes if provided
     valid_teams = []
     if user_data.team_codes:
         for code in user_data.team_codes:
@@ -111,10 +181,8 @@ def register(user_data: schemas.UserRegister, db: Session = Depends(get_db)):
             if team:
                 valid_teams.append(team)
 
-    # Determine role based on request
     requested_role = models.UserRole.player
     if user_data.requested_role == 'coach':
-        # Coaches must have at least one valid team code
         if not valid_teams:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -122,8 +190,6 @@ def register(user_data: schemas.UserRegister, db: Session = Depends(get_db)):
             )
         requested_role = models.UserRole.coach
 
-    # Create user with pending status
-    # Store team codes in the team field temporarily (comma-separated)
     team_codes_str = ','.join(user_data.team_codes) if user_data.team_codes else user_data.team
     db_user = models.User(
         name=user_data.name,
@@ -136,17 +202,14 @@ def register(user_data: schemas.UserRegister, db: Session = Depends(get_db)):
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
-
     return db_user
 
 
 @router.post("/login", response_model=schemas.Token)
 def login(login_data: schemas.UserLogin, db: Session = Depends(get_db)):
-    """Login with access code"""
-    # Normalize access code (uppercase)
+    """Login with access code — legacy fallback"""
     access_code = login_data.access_code.upper().strip()
 
-    # Find user with this access code
     user = db.query(models.User).filter(
         models.User.access_code == access_code,
         models.User.status == models.UserStatus.approved
@@ -158,11 +221,9 @@ def login(login_data: schemas.UserLogin, db: Session = Depends(get_db)):
             detail="Invalid access code"
         )
 
-    # Update last login
     user.last_login = datetime.utcnow()
     db.commit()
 
-    # Generate session token
     token = generate_token()
     active_tokens[token] = user.id
 
@@ -178,7 +239,6 @@ def logout(credentials: HTTPAuthorizationCredentials = Depends(security)):
     if credentials:
         token = credentials.credentials
         active_tokens.pop(token, None)
-
     return {"message": "Logged out successfully"}
 
 
@@ -202,27 +262,18 @@ def join_team(request: schemas.JoinTeamRequest, user: models.User = Depends(requ
     """Join a team using team code"""
     team = db.query(models.Team).filter(models.Team.team_code == request.team_code.upper().strip()).first()
     if not team:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Invalid team code"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid team code")
 
-    # Check if already a member
     existing = db.query(models.TeamMember).filter(
         models.TeamMember.team_id == team.id,
         models.TeamMember.user_id == user.id
     ).first()
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Already a member of this team"
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Already a member of this team")
 
-    # Add membership
     membership = models.TeamMember(team_id=team.id, user_id=user.id)
     db.add(membership)
     db.commit()
-
     return team
 
 
@@ -234,10 +285,7 @@ def leave_team(team_id: int, user: models.User = Depends(require_auth), db: Sess
         models.TeamMember.user_id == user.id
     ).first()
     if not membership:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Not a member of this team"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not a member of this team")
 
     db.delete(membership)
     db.commit()

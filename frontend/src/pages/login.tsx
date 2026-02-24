@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
-import { KeyRound, AlertCircle } from 'lucide-react';
+import { KeyRound, AlertCircle, Mail } from 'lucide-react';
 
 // Custom Fire/Blaze Icon Component
 function BlazeIcon({ className }: { className?: string }) {
@@ -33,11 +33,16 @@ function BlazeIcon({ className }: { className?: string }) {
   );
 }
 
+type LoginMode = 'email' | 'accessCode';
+
 export default function LoginPage() {
+  const [loginMode, setLoginMode] = useState<LoginMode>('email');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [accessCode, setAccessCode] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const { login, isAuthenticated } = useAuth();
+  const { loginWithEmail, loginWithAccessCode, isAuthenticated } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
@@ -46,13 +51,27 @@ export default function LoginPage() {
     }
   }, [isAuthenticated, router]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsLoading(true);
 
     try {
-      await login(accessCode);
+      await loginWithEmail(email, password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleAccessCodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setIsLoading(true);
+
+    try {
+      await loginWithAccessCode(accessCode);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
@@ -74,49 +93,129 @@ export default function LoginPage() {
             <BlazeIcon className="w-12 h-12" />
           </div>
           <h1 className="text-3xl font-bold text-gradient-blaze">Blaze Analytics</h1>
-          <p className="text-blaze-text-secondary mt-2">Enter your access code to continue</p>
+          <p className="text-blaze-text-secondary mt-2">Sign in to continue</p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {error && (
-            <div className="flex items-center gap-2 text-red-400 bg-red-500/10 border border-red-500/30 p-3 rounded-lg">
-              <AlertCircle className="w-5 h-5 flex-shrink-0" />
-              <span className="text-sm">{error}</span>
-            </div>
-          )}
-
-          <div>
-            <label htmlFor="accessCode" className="block text-sm font-medium text-blaze-text-secondary mb-2">
-              Access Code
-            </label>
-            <input
-              id="accessCode"
-              type="text"
-              value={accessCode}
-              onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
-              className="w-full px-4 py-4 text-center text-2xl font-mono tracking-[0.5em] bg-blaze-surface-light border border-blaze-border rounded-xl text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-blaze-blue uppercase transition-all"
-              placeholder="------"
-              maxLength={6}
-              autoComplete="off"
-              autoFocus
-            />
-          </div>
-
+        {/* Login Mode Toggle */}
+        <div className="flex rounded-lg border border-blaze-border mb-6 overflow-hidden">
           <button
-            type="submit"
-            disabled={accessCode.length !== 6 || isLoading}
-            className="w-full py-4 px-4 bg-gradient-to-r from-blaze-blue to-blaze-green text-white font-semibold rounded-xl hover:shadow-glow-blue focus:outline-none focus:ring-2 focus:ring-blaze-blue focus:ring-offset-2 focus:ring-offset-blaze-bg disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+            type="button"
+            onClick={() => { setLoginMode('email'); setError(''); }}
+            className={`flex-1 flex items-center justify-center gap-2 py-2 text-sm font-medium transition-colors ${
+              loginMode === 'email'
+                ? 'bg-blaze-blue/20 text-blaze-blue border-r border-blaze-border'
+                : 'text-blaze-text-secondary hover:bg-blaze-surface-light border-r border-blaze-border'
+            }`}
           >
-            {isLoading ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></span>
-                Signing in...
-              </span>
-            ) : (
-              'Sign In'
-            )}
+            <Mail className="w-4 h-4" />
+            Email
           </button>
-        </form>
+          <button
+            type="button"
+            onClick={() => { setLoginMode('accessCode'); setError(''); }}
+            className={`flex-1 flex items-center justify-center gap-2 py-2 text-sm font-medium transition-colors ${
+              loginMode === 'accessCode'
+                ? 'bg-blaze-blue/20 text-blaze-blue'
+                : 'text-blaze-text-secondary hover:bg-blaze-surface-light'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+            Access Code
+          </button>
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2 text-red-400 bg-red-500/10 border border-red-500/30 p-3 rounded-lg mb-4">
+            <AlertCircle className="w-5 h-5 flex-shrink-0" />
+            <span className="text-sm">{error}</span>
+          </div>
+        )}
+
+        {loginMode === 'email' ? (
+          <form onSubmit={handleEmailSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="email" className="block text-sm font-medium text-blaze-text-secondary mb-2">
+                Email
+              </label>
+              <input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-4 py-3 bg-blaze-surface-light border border-blaze-border rounded-xl text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-blaze-blue transition-all"
+                placeholder="your@email.com"
+                autoComplete="email"
+                autoFocus
+                required
+              />
+            </div>
+
+            <div>
+              <label htmlFor="password" className="block text-sm font-medium text-blaze-text-secondary mb-2">
+                Password
+              </label>
+              <input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-4 py-3 bg-blaze-surface-light border border-blaze-border rounded-xl text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-blaze-blue transition-all"
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={!email || !password || isLoading}
+              className="w-full py-4 px-4 bg-gradient-to-r from-blaze-blue to-blaze-green text-white font-semibold rounded-xl hover:shadow-glow-blue focus:outline-none focus:ring-2 focus:ring-blaze-blue focus:ring-offset-2 focus:ring-offset-blaze-bg disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+            >
+              {isLoading ? (
+                <span className="flex items-center justify-center gap-2">
+                  <span className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></span>
+                  Signing in...
+                </span>
+              ) : (
+                'Sign In'
+              )}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleAccessCodeSubmit} className="space-y-6">
+            <div>
+              <label htmlFor="accessCode" className="block text-sm font-medium text-blaze-text-secondary mb-2">
+                Access Code
+              </label>
+              <input
+                id="accessCode"
+                type="text"
+                value={accessCode}
+                onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
+                className="w-full px-4 py-4 text-center text-2xl font-mono tracking-[0.5em] bg-blaze-surface-light border border-blaze-border rounded-xl text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-blaze-blue uppercase transition-all"
+                placeholder="------"
+                maxLength={6}
+                autoComplete="off"
+                autoFocus
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={accessCode.length !== 6 || isLoading}
+              className="w-full py-4 px-4 bg-gradient-to-r from-blaze-blue to-blaze-green text-white font-semibold rounded-xl hover:shadow-glow-blue focus:outline-none focus:ring-2 focus:ring-blaze-blue focus:ring-offset-2 focus:ring-offset-blaze-bg disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+            >
+              {isLoading ? (
+                <span className="flex items-center justify-center gap-2">
+                  <span className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></span>
+                  Signing in...
+                </span>
+              ) : (
+                'Sign In'
+              )}
+            </button>
+          </form>
+        )}
 
         <div className="mt-8 pt-6 border-t border-blaze-border text-center">
           <p className="text-blaze-text-secondary">

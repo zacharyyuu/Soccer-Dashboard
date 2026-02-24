@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { Plus, X, Heart, Dumbbell, Activity, TrendingUp, Zap, Users, AlertTriangle, CheckCircle } from 'lucide-react';
 import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, BarChart } from 'recharts';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import { playersAPI, Player } from '@/lib/api';
 import { useEffect } from 'react';
 
@@ -271,34 +272,39 @@ interface PlayerFitnessOverview {
 }
 
 export default function RecoveryFitnessPage() {
-  const { user, isAdmin, isCoach } = useAuth();
+  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
+  const canViewTeam = hasCapability('viewTeamMonitoring');
+  const canAdminFitness = hasCapability('adminFitnessActions');
   const [activeTab, setActiveTab] = useState<'recovery' | 'fitness'>('recovery');
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddWorkloadModal, setShowAddWorkloadModal] = useState(false);
   const [selectedAgeGroup, setSelectedAgeGroup] = useState<AgeGroup | null>(null);
   const [players, setPlayers] = useState<Player[]>([]);
-  const [selectedPlayerId, setSelectedPlayerId] = useState<number | null>(null);
+  const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [loadingPlayers, setLoadingPlayers] = useState(false);
 
-  // Fetch players for admin/coach view
+  // Fetch players for team monitoring view
   useEffect(() => {
-    if (isAdmin || isCoach) {
+    if (canViewTeam) {
       setLoadingPlayers(true);
       playersAPI.getAll()
         .then(data => setPlayers(data))
         .catch(console.error)
         .finally(() => setLoadingPlayers(false));
     }
-  }, [isAdmin, isCoach]);
+  }, [canViewTeam]);
 
   // Generate all players' fitness overview data for admin/coach
   const allPlayersFitnessData = useMemo<PlayerFitnessOverview[]>(() => {
-    if (!isAdmin && !isCoach) return [];
+    if (!canViewTeam) return [];
     return players.map((player, idx) => {
-      const workload = generateSampleWorkloadData(player.id);
+      // Hash string ID to numeric seed for sample data generation
+      const seed = player.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      const workload = generateSampleWorkloadData(seed);
       const acwrData = calculateACWR(workload);
-      const fitness = generateSampleFitnessData(player.id);
-      const gps = generateSampleGPSData(player.id);
+      const fitness = generateSampleFitnessData(seed);
+      const gps = generateSampleGPSData(seed);
       const latestGps = gps[gps.length - 1];
 
       // Calculate overall fitness score
@@ -316,10 +322,10 @@ export default function RecoveryFitnessPage() {
         overallScore,
       };
     });
-  }, [players, isAdmin, isCoach]);
+  }, [players, canViewTeam]);
 
   // Get selected player data or default personal data
-  const currentPlayerId = selectedPlayerId || (user?.player_id || 1);
+  const currentPlayerId = selectedPlayerId || (user?.playerId || '1');
 
   const [fitnessData, setFitnessData] = useState<FitnessData[]>([
     { date: '2026-01-01', cmj: 40, nhe: 25, sprint10m: 1.88, sprint20m: 3.22, squat1rm: 110, squatBw: 1.47, bench1rm: 65, benchBw: 0.87 },
@@ -669,12 +675,12 @@ export default function RecoveryFitnessPage() {
         <div>
           <h1 className="text-3xl font-bold text-blaze-text">Recovery & Fitness</h1>
           <p className="text-blaze-text-secondary">
-            {isAdmin ? 'Monitor all players\' training load and physical performance' :
-             isCoach ? 'Team recovery and fitness overview' :
+            {canAdminFitness ? 'Monitor all players\' training load and physical performance' :
+             canViewTeam ? 'Team recovery and fitness overview' :
              'Track your training load and physical performance'}
           </p>
         </div>
-        {isAdmin && selectedPlayerId && (
+        {canAdminFitness && selectedPlayerId && (
           <button
             onClick={() => setSelectedPlayerId(null)}
             className="px-4 py-2 bg-blaze-surface-light text-blaze-text-secondary rounded-lg hover:bg-blaze-surface transition-colors"
@@ -707,7 +713,7 @@ export default function RecoveryFitnessPage() {
       </div>
 
       {/* Coach/Admin Team Overview */}
-      {(isAdmin || isCoach) && activeTab === 'recovery' && !selectedPlayerId && (
+      {canViewTeam && activeTab === 'recovery' && !selectedPlayerId && (
         <div className="space-y-6">
           {/* Team ACWR Overview Card */}
           <div className="bg-blaze-surface rounded-xl shadow-sm p-6">
@@ -763,7 +769,7 @@ export default function RecoveryFitnessPage() {
                     <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Status</th>
                     <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Acute Load</th>
                     <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Chronic Load</th>
-                    {isAdmin && <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Actions</th>}
+                    {canAdminFitness && <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-blaze-border">
@@ -795,7 +801,7 @@ export default function RecoveryFitnessPage() {
                       </td>
                       <td className="px-4 py-3 text-center text-blaze-text-secondary">{acwrData.acuteWorkload}</td>
                       <td className="px-4 py-3 text-center text-blaze-text-secondary">{acwrData.chronicWorkload}</td>
-                      {isAdmin && (
+                      {canAdminFitness && (
                         <td className="px-4 py-3 text-center">
                           <button
                             onClick={() => setSelectedPlayerId(player.id)}
@@ -872,7 +878,7 @@ export default function RecoveryFitnessPage() {
       )}
 
       {/* Selected Player Detail View for Admin */}
-      {isAdmin && selectedPlayerId && (
+      {canAdminFitness && selectedPlayerId && (
         <div className="mb-4">
           <button
             onClick={() => setSelectedPlayerId(null)}
@@ -888,7 +894,7 @@ export default function RecoveryFitnessPage() {
       )}
 
       {/* Recovery Tab - ACWR Focus (Player View or Admin Detail View) */}
-      {activeTab === 'recovery' && (selectedPlayerId || (!isAdmin && !isCoach)) && (
+      {activeTab === 'recovery' && (selectedPlayerId || !canViewTeam) && (
         <div className="space-y-6">
           {/* ACWR Summary Cards */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -918,7 +924,7 @@ export default function RecoveryFitnessPage() {
           </div>
 
           {/* Quick Training Log - Inline Entry for Players */}
-          {(!isAdmin || selectedPlayerId) && (
+          {(!canAdminFitness || selectedPlayerId) && (
             <div className={`border rounded-xl p-5 transition-all ${
               logSuccess
                 ? 'bg-green-500/20 border-green-500/50'
@@ -1191,7 +1197,7 @@ export default function RecoveryFitnessPage() {
       )}
 
       {/* Fitness Tab - Team Overview for Coach/Admin */}
-      {(isAdmin || isCoach) && activeTab === 'fitness' && !selectedPlayerId && (
+      {canViewTeam && activeTab === 'fitness' && !selectedPlayerId && (
         <div className="space-y-6">
           {/* Team Fitness Overview */}
           <div className="bg-blaze-surface rounded-xl shadow-sm p-6">
@@ -1244,7 +1250,7 @@ export default function RecoveryFitnessPage() {
                     <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">20M Sprint</th>
                     <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Squat (BW)</th>
                     <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Overall</th>
-                    {isAdmin && <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Actions</th>}
+                    {canAdminFitness && <th className="px-4 py-3 text-center font-medium text-blaze-text-secondary">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-blaze-border">
@@ -1291,7 +1297,7 @@ export default function RecoveryFitnessPage() {
                           }`}>{overallScore}%</span>
                         </div>
                       </td>
-                      {isAdmin && (
+                      {canAdminFitness && (
                         <td className="px-4 py-3 text-center">
                           <button
                             onClick={() => setSelectedPlayerId(player.id)}
@@ -1364,7 +1370,7 @@ export default function RecoveryFitnessPage() {
       )}
 
       {/* Fitness Tab - Player View */}
-      {activeTab === 'fitness' && (selectedPlayerId || (!isAdmin && !isCoach)) && (
+      {activeTab === 'fitness' && (selectedPlayerId || !canViewTeam) && (
         <div className="space-y-6">
           {/* Compact Fitness Progress Chart - Last 3 Tests */}
           {fitnessProgressData.chartData.length >= 2 && (

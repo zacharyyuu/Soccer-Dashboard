@@ -1,6 +1,11 @@
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { useAuth, UserRole } from '@/contexts/AuthContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
+import { HREF_TO_PAGE_KEY } from '@/lib/permissionMeta';
+import type { PageKey } from '@/lib/firebase/types';
+import NotificationBell from './NotificationBell';
+import FeedbackButton from './FeedbackButton';
 import {
   Home,
   Users,
@@ -24,24 +29,24 @@ interface NavItem {
   name: string;
   href: string;
   icon: React.ComponentType<{ className?: string }>;
-  roles: UserRole[];
+  pageKey: PageKey;
 }
 
 const navigation: NavItem[] = [
-  { name: 'Dashboard', href: '/', icon: Home, roles: ['admin', 'coach', 'player'] },
-  { name: 'Matches', href: '/matches', icon: Calendar, roles: ['admin', 'coach'] },
-  { name: 'Team Stats', href: '/team-stats', icon: BarChart3, roles: ['admin', 'coach', 'player'] },
-  { name: 'Events', href: '/events', icon: Tag, roles: ['admin', 'coach', 'player'] },
-  { name: 'Manual Tagging', href: '/events/manual-tagging', icon: Edit3, roles: ['admin', 'coach'] },
-  { name: 'Personal Stats', href: '/personal-stats', icon: User, roles: ['admin', 'player'] },
-  { name: 'Visuals', href: '/visuals', icon: Map, roles: ['admin', 'coach', 'player'] },
-  { name: 'Videos', href: '/videos', icon: Video, roles: ['admin', 'coach', 'player'] },
-  { name: 'Highlights', href: '/highlights', icon: Film, roles: ['admin', 'coach', 'player'] },
-  { name: 'Messages', href: '/messages', icon: Mail, roles: ['admin', 'coach', 'player'] },
-  { name: 'Recovery & Fitness', href: '/fitness', icon: Dumbbell, roles: ['admin', 'coach', 'player'] },
-  { name: 'Coach AI', href: '/coach', icon: MessageCircle, roles: ['admin', 'player'] },
-  { name: 'Players', href: '/players', icon: Users, roles: ['admin', 'coach'] },
-  { name: 'Admin', href: '/admin', icon: Shield, roles: ['admin'] },
+  { name: 'Dashboard', href: '/', icon: Home, pageKey: 'dashboard' },
+  { name: 'Matches', href: '/matches', icon: Calendar, pageKey: 'matches' },
+  { name: 'Team Stats', href: '/team-stats', icon: BarChart3, pageKey: 'teamStats' },
+  { name: 'Events', href: '/events', icon: Tag, pageKey: 'events' },
+  { name: 'Manual Tagging', href: '/events/manual-tagging', icon: Edit3, pageKey: 'manualTagging' },
+  { name: 'Personal Stats', href: '/personal-stats', icon: User, pageKey: 'personalStats' },
+  { name: 'Visuals', href: '/visuals', icon: Map, pageKey: 'visuals' },
+  { name: 'Videos', href: '/videos', icon: Video, pageKey: 'videos' },
+  { name: 'Highlights', href: '/highlights', icon: Film, pageKey: 'highlights' },
+  { name: 'Messages', href: '/messages', icon: Mail, pageKey: 'messages' },
+  { name: 'Recovery & Fitness', href: '/fitness', icon: Dumbbell, pageKey: 'fitness' },
+  { name: 'Coach AI', href: '/coach', icon: MessageCircle, pageKey: 'coachAi' },
+  { name: 'Players', href: '/players', icon: Users, pageKey: 'players' },
+  { name: 'Admin', href: '/admin', icon: Shield, pageKey: 'admin' },
 ];
 
 // Custom Fireball Icon Component
@@ -86,10 +91,11 @@ function BlazeIcon({ className }: { className?: string }) {
 export default function Layout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, logout } = useAuth();
+  const { canAccessPage } = usePermissions();
 
   const filteredNavigation = navigation.filter((item) => {
     if (!user) return false;
-    return item.roles.includes(user.role);
+    return canAccessPage(item.pageKey);
   });
 
   const getRoleBadgeColor = (role: string) => {
@@ -172,7 +178,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main content */}
-      <main className="ml-64 p-8 min-h-screen">{children}</main>
+      <main className="ml-64 min-h-screen">
+        {/* Top bar with notification bell */}
+        <div className="flex items-center justify-end px-8 py-3 border-b border-blaze-border bg-blaze-surface/50">
+          <NotificationBell />
+        </div>
+        <div className="p-8">{children}</div>
+      </main>
+
+      {/* Floating feedback button */}
+      <FeedbackButton />
     </div>
   );
 }

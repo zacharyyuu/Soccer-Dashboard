@@ -3,6 +3,7 @@ import { useRouter } from 'next/router';
 import Layout from '@/components/Layout';
 import { clipsAPI, highlightsAPI, videosAPI, VideoClip, Highlight, MatchVideo } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
 
 const EVENT_TYPES = ['Goal', 'Shot', 'Assist', 'Pass', 'Tackle', 'Save', 'Foul', 'Other'];
@@ -21,14 +22,17 @@ function formatDate(dateString: string): string {
 
 export default function ClipsPage() {
   const router = useRouter();
-  const { isAdmin, isCoach, isPlayer } = useAuth();
+  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
   const [clips, setClips] = useState<VideoClip[]>([]);
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [videos, setVideos] = useState<MatchVideo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({});
+  const [streamUrls, setStreamUrls] = useState<Record<string, string>>({});
 
   // Filters
-  const [filterVideoId, setFilterVideoId] = useState<number | ''>('');
+  const [filterVideoId, setFilterVideoId] = useState<string>('');
   const [filterPlayer, setFilterPlayer] = useState('');
   const [filterEventType, setFilterEventType] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -36,20 +40,20 @@ export default function ClipsPage() {
   // Read URL params on mount
   useEffect(() => {
     if (router.isReady) {
-      if (router.query.video_id) {
-        setFilterVideoId(Number(router.query.video_id));
+      if (router.query.videoId) {
+        setFilterVideoId(String(router.query.videoId));
       }
       if (router.query.player) {
         setFilterPlayer(router.query.player as string);
       }
-      if (router.query.event_type) {
-        setFilterEventType(router.query.event_type as string);
+      if (router.query.eventType) {
+        setFilterEventType(router.query.eventType as string);
       }
     }
   }, [router.isReady, router.query]);
 
   // Selection for highlight creation
-  const [selectedClips, setSelectedClips] = useState<Set<number>>(new Set());
+  const [selectedClips, setSelectedClips] = useState<Set<string>>(new Set());
   const [showHighlightModal, setShowHighlightModal] = useState(false);
   const [highlightTitle, setHighlightTitle] = useState('');
   const [creating, setCreating] = useState(false);
@@ -69,9 +73,9 @@ export default function ClipsPage() {
       setLoading(true);
       const [clipsData, highlightsData, videosData] = await Promise.all([
         clipsAPI.getAll({
-          video_id: filterVideoId || undefined,
-          player_name: filterPlayer || undefined,
-          event_type: filterEventType || undefined,
+          videoId: filterVideoId || undefined,
+          playerName: filterPlayer || undefined,
+          eventType: filterEventType || undefined,
           status: filterStatus || undefined,
         }),
         highlightsAPI.getAll(),
@@ -87,7 +91,36 @@ export default function ClipsPage() {
     }
   }
 
-  function toggleClipSelection(clipId: number) {
+  // Load thumbnail and stream URLs asynchronously
+  useEffect(() => {
+    async function loadUrls() {
+      const thumbs: Record<string, string> = {};
+      const streams: Record<string, string> = {};
+      await Promise.all(
+        clips.map(async (clip) => {
+          try {
+            if (clip.thumbnailPath) {
+              const url = await clipsAPI.getThumbnailUrl(clip.id);
+              if (url) thumbs[clip.id] = url;
+            }
+            if (clip.status === 'ready') {
+              const url = await clipsAPI.getStreamUrl(clip.id);
+              streams[clip.id] = url;
+            }
+          } catch {
+            // ignore failed URL loads
+          }
+        })
+      );
+      setThumbnailUrls(thumbs);
+      setStreamUrls(streams);
+    }
+    if (clips.length > 0) {
+      loadUrls();
+    }
+  }, [clips]);
+
+  function toggleClipSelection(clipId: string) {
     const newSelection = new Set(selectedClips);
     if (newSelection.has(clipId)) {
       newSelection.delete(clipId);
@@ -117,8 +150,8 @@ export default function ClipsPage() {
       setCreating(true);
       const highlight = await highlightsAPI.create({
         title: highlightTitle,
-        clip_ids: Array.from(selectedClips),
-      });
+        clipIds: Array.from(selectedClips),
+      }, user?.id || '');
       setShowHighlightModal(false);
       setHighlightTitle('');
       setSelectedClips(new Set());
@@ -132,10 +165,10 @@ export default function ClipsPage() {
     }
   }
 
-  async function handleShareClip(clipId: number) {
+  async function handleShareClip(clipId: string) {
     try {
       const response = await clipsAPI.share(clipId);
-      const fullUrl = `${window.location.origin}${response.share_url}`;
+      const fullUrl = `${window.location.origin}${response.shareUrl}`;
       setShareUrl(fullUrl);
       setShowShareModal(true);
     } catch (error) {
@@ -144,12 +177,13 @@ export default function ClipsPage() {
     }
   }
 
-  async function handleDeleteClip(clipId: number) {
+  async function handleDeleteClip(clipId: string) {
     if (!confirm('Delete this clip?')) return;
     try {
       await clipsAPI.delete(clipId);
-      selectedClips.delete(clipId);
-      setSelectedClips(new Set(selectedClips));
+      const newSelection = new Set(selectedClips);
+      newSelection.delete(clipId);
+      setSelectedClips(newSelection);
       await fetchData();
     } catch (error) {
       console.error('Error deleting clip:', error);
@@ -168,7 +202,7 @@ export default function ClipsPage() {
 
   // Quick player highlight creation
   async function createPlayerHighlight(playerName: string) {
-    const playerClips = clips.filter(c => c.player_name === playerName && c.status === 'ready');
+    const playerClips = clips.filter(c => c.playerName === playerName && c.status === 'ready');
     if (playerClips.length === 0) {
       alert('No ready clips for this player');
       return;
@@ -179,8 +213,8 @@ export default function ClipsPage() {
       setCreating(true);
       const highlight = await highlightsAPI.create({
         title,
-        clip_ids: playerClips.map(c => c.id),
-      });
+        clipIds: playerClips.map(c => c.id),
+      }, user?.id || '');
       window.location.href = `/highlights/${highlight.id}`;
     } catch (error) {
       console.error('Error creating highlight:', error);
@@ -190,14 +224,14 @@ export default function ClipsPage() {
     }
   }
 
-  function getVideoTitle(videoId: number): string {
+  function getVideoTitle(videoId: string): string {
     const video = videos.find(v => v.id === videoId);
     return video?.title || `Video ${videoId}`;
   }
 
-  const canManage = isAdmin || isCoach || isPlayer;
-  const uniquePlayers = [...new Set(clips.map(c => c.player_name).filter(Boolean))];
-  const filteredVideoTitle = filterVideoId ? getVideoTitle(Number(filterVideoId)) : null;
+  const canManage = hasCapability('manageClips');
+  const uniquePlayers = Array.from(new Set(clips.map(c => c.playerName).filter((name): name is string => Boolean(name))));
+  const filteredVideoTitle = filterVideoId ? getVideoTitle(filterVideoId) : null;
 
   return (
     <Layout>
@@ -256,7 +290,7 @@ export default function ClipsPage() {
               <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Video</label>
               <select
                 value={filterVideoId}
-                onChange={(e) => setFilterVideoId(e.target.value ? Number(e.target.value) : '')}
+                onChange={(e) => setFilterVideoId(e.target.value)}
                 className="w-full border border-blaze-border rounded-lg px-3 py-2"
               >
                 <option value="">All Videos</option>
@@ -331,7 +365,7 @@ export default function ClipsPage() {
               <p className="text-sm font-medium text-blaze-text-secondary mb-2">Quick Player Highlights:</p>
               <div className="flex flex-wrap gap-2">
                 {uniquePlayers.map(player => {
-                  const playerClipCount = clips.filter(c => c.player_name === player && c.status === 'ready').length;
+                  const playerClipCount = clips.filter(c => c.playerName === player && c.status === 'ready').length;
                   if (playerClipCount === 0) return null;
                   return (
                     <button
@@ -376,9 +410,9 @@ export default function ClipsPage() {
               >
                 {/* Thumbnail */}
                 <div className="relative aspect-video bg-gray-900">
-                  {clip.thumbnail_path ? (
+                  {clip.thumbnailPath && thumbnailUrls[clip.id] ? (
                     <img
-                      src={clipsAPI.getThumbnailUrl(clip.id)}
+                      src={thumbnailUrls[clip.id]}
                       alt={clip.title}
                       className="w-full h-full object-cover"
                     />
@@ -391,7 +425,7 @@ export default function ClipsPage() {
                     </div>
                   )}
                   <div className="absolute bottom-2 right-2 bg-black bg-opacity-75 text-white text-xs px-2 py-1 rounded">
-                    {formatDuration(clip.start_time, clip.end_time)}
+                    {formatDuration(clip.startTime, clip.endTime)}
                   </div>
                   <div className={`absolute top-2 right-2 text-xs px-2 py-1 rounded ${
                     clip.status === 'ready' ? 'bg-green-500 text-white' :
@@ -422,18 +456,18 @@ export default function ClipsPage() {
                 {/* Info */}
                 <div className="p-3">
                   <h3 className="font-medium text-sm truncate">{clip.title}</h3>
-                  <p className="text-xs text-blaze-text-muted truncate">{getVideoTitle(clip.video_id)}</p>
+                  <p className="text-xs text-blaze-text-muted truncate">{getVideoTitle(clip.videoId)}</p>
                   <div className="flex items-center gap-2 mt-1">
-                    {clip.player_name && (
-                      <span className="text-xs text-blaze-text-muted">{clip.player_name}</span>
+                    {clip.playerName && (
+                      <span className="text-xs text-blaze-text-muted">{clip.playerName}</span>
                     )}
-                    {clip.event_type && (
+                    {clip.eventType && (
                       <span className="text-xs px-2 py-0.5 bg-blue-100 text-blue-800 rounded">
-                        {clip.event_type}
+                        {clip.eventType}
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-blaze-text-muted mt-1">{formatDate(clip.created_at)}</p>
+                  <p className="text-xs text-blaze-text-muted mt-1">{formatDate(clip.createdAt)}</p>
 
                   {/* Actions */}
                   {canManage && (
@@ -441,7 +475,7 @@ export default function ClipsPage() {
                       {clip.status === 'ready' && (
                         <>
                           <a
-                            href={clipsAPI.getStreamUrl(clip.id)}
+                            href={streamUrls[clip.id] || '#'}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-xs text-green-600 hover:text-green-800"

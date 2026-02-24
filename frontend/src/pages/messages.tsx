@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
-import { MessageCircle, Send, Plus, Users, ArrowLeft, MapPin, Clock, AtSign, Play, Video, X, Edit2, UserPlus, Check } from 'lucide-react';
-import { chatAPI, matchesAPI, playersAPI, ConversationResponse, ConversationDetail, ParticipantInfo, MessageResponse, Match, Player } from '@/lib/api';
+import { MessageCircle, Send, Plus, Users, ArrowLeft, MapPin, Clock, AtSign, Play, Video, Film, X, Edit2, UserPlus, Check } from 'lucide-react';
+import { chatAPI, matchesAPI, playersAPI, Conversation, ConversationDetail, ParticipantInfo, Match, Player } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -15,10 +15,10 @@ function getAuthHeaders(): HeadersInit {
 
 interface Event {
   id: number;
-  match_id: number;
+  match_id: number;  // snake_case: fetched from FastAPI
   team: string;
   player: string;
-  event_type: string;
+  event_type: string;  // snake_case: fetched from FastAPI
   mins: number;
   secs: number;
   x: number;
@@ -32,7 +32,7 @@ interface EventClip {
 
 export default function MessagesPage() {
   const { user } = useAuth();
-  const [conversations, setConversations] = useState<ConversationResponse[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedConversation, setSelectedConversation] = useState<ConversationDetail | null>(null);
   const [chatUsers, setChatUsers] = useState<ParticipantInfo[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
@@ -43,7 +43,7 @@ export default function MessagesPage() {
   const [showNewChat, setShowNewChat] = useState(false);
   const [showEventPicker, setShowEventPicker] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<Event | null>(null);
-  const [selectedMatch, setSelectedMatch] = useState<number | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
   const [selectedClip, setSelectedClip] = useState<EventClip | null>(null);
 
   // Player tagging state
@@ -56,12 +56,12 @@ export default function MessagesPage() {
   const [editingTitle, setEditingTitle] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [showAddParticipants, setShowAddParticipants] = useState(false);
-  const [selectedNewParticipants, setSelectedNewParticipants] = useState<number[]>([]);
+  const [selectedNewParticipants, setSelectedNewParticipants] = useState<string[]>([]);
 
   // New group chat state
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
-  const [selectedGroupMembers, setSelectedGroupMembers] = useState<number[]>([]);
+  const [selectedGroupMembers, setSelectedGroupMembers] = useState<string[]>([]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -78,9 +78,10 @@ export default function MessagesPage() {
   }, [selectedConversation?.messages]);
 
   async function fetchData() {
+    if (!user) return;
     try {
       const [convos, users, matchData, playerData] = await Promise.all([
-        chatAPI.getConversations(),
+        chatAPI.getConversations(user.id),
         chatAPI.getChatUsers(),
         matchesAPI.getAll(),
         playersAPI.getAll(),
@@ -97,8 +98,9 @@ export default function MessagesPage() {
   }
 
   async function fetchConversations() {
+    if (!user) return;
     try {
-      const convos = await chatAPI.getConversations();
+      const convos = await chatAPI.getConversations(user.id);
       setConversations(convos);
       // Refresh selected conversation if open
       if (selectedConversation) {
@@ -110,7 +112,7 @@ export default function MessagesPage() {
     }
   }
 
-  async function fetchEvents(matchId: number) {
+  async function fetchEvents(matchId: string) {
     try {
       const res = await fetch(`${API_BASE}/api/events?match_id=${matchId}`, {
         headers: getAuthHeaders(),
@@ -122,7 +124,7 @@ export default function MessagesPage() {
     }
   }
 
-  async function openConversation(convId: number) {
+  async function openConversation(convId: string) {
     try {
       const conv = await chatAPI.getConversation(convId);
       setSelectedConversation(conv);
@@ -132,14 +134,18 @@ export default function MessagesPage() {
     }
   }
 
-  async function startNewConversation(userId: number) {
+  async function startNewConversation(targetUserId: string) {
+    if (!user) return;
     try {
-      const conv = await chatAPI.createConversation({
-        participant_ids: [userId],
-      });
+      const conv = await chatAPI.createConversation(
+        { participantIds: [targetUserId] },
+        user.id,
+        user.name,
+      );
       setSelectedConversation({
         ...conv,
         messages: [],
+        participants: [],
       });
       setShowNewChat(false);
       fetchConversations();
@@ -149,13 +155,17 @@ export default function MessagesPage() {
   }
 
   async function createGroupChat() {
-    if (selectedGroupMembers.length < 1) return;
+    if (selectedGroupMembers.length < 1 || !user) return;
     try {
       const trimmedName = groupName.trim();
-      const conv = await chatAPI.createConversation({
-        participant_ids: selectedGroupMembers,
-        title: trimmedName.length > 0 ? trimmedName : undefined,
-      });
+      const conv = await chatAPI.createConversation(
+        {
+          participantIds: selectedGroupMembers,
+          title: trimmedName.length > 0 ? trimmedName : undefined,
+        },
+        user.id,
+        user.name,
+      );
       // Set selected conversation with the returned data including title
       const fullConv = await chatAPI.getConversation(conv.id);
       setSelectedConversation(fullConv);
@@ -169,7 +179,7 @@ export default function MessagesPage() {
     }
   }
 
-  function toggleGroupMember(userId: number) {
+  function toggleGroupMember(userId: string) {
     if (selectedGroupMembers.includes(userId)) {
       setSelectedGroupMembers(selectedGroupMembers.filter(id => id !== userId));
     } else {
@@ -178,17 +188,22 @@ export default function MessagesPage() {
   }
 
   async function sendMessage() {
-    if (!selectedConversation || !message.trim()) return;
+    if (!selectedConversation || !message.trim() || !user) return;
 
     try {
-      const newMessage = await chatAPI.sendMessage(selectedConversation.id, {
-        content: message,
-        event_id: selectedEvent?.id,
-        event_type: selectedEvent?.event_type,
-        event_player: selectedEvent?.player,
-        event_minute: selectedEvent?.mins,
-        match_id: selectedEvent?.match_id || selectedMatch || undefined,
-      });
+      const newMessage = await chatAPI.sendMessage(
+        selectedConversation.id,
+        {
+          content: message,
+          eventRef: selectedEvent ? String(selectedEvent.id) : undefined,
+          eventType: selectedEvent?.event_type,
+          eventPlayer: selectedEvent?.player,
+          eventMinute: selectedEvent?.mins,
+          matchId: selectedEvent?.match_id ? String(selectedEvent.match_id) : (selectedMatch ? String(selectedMatch) : undefined),
+        },
+        user.id,
+        user.name,
+      );
 
       setSelectedConversation({
         ...selectedConversation,
@@ -228,7 +243,7 @@ export default function MessagesPage() {
       return;
     }
     try {
-      const updated = await chatAPI.addParticipants(selectedConversation.id, selectedNewParticipants);
+      await chatAPI.addParticipants(selectedConversation.id, selectedNewParticipants);
       // Refresh the conversation to get updated participants
       const refreshed = await chatAPI.getConversation(selectedConversation.id);
       setSelectedConversation(refreshed);
@@ -240,7 +255,7 @@ export default function MessagesPage() {
     }
   }
 
-  function toggleNewParticipant(userId: number) {
+  function toggleNewParticipant(userId: string) {
     if (selectedNewParticipants.includes(userId)) {
       setSelectedNewParticipants(selectedNewParticipants.filter(id => id !== userId));
     } else {
@@ -250,7 +265,7 @@ export default function MessagesPage() {
 
   // Get users not already in the conversation
   const availableUsersToAdd = chatUsers.filter(u =>
-    !selectedConversation?.participants.some(p => p.user_id === u.user_id)
+    !selectedConversation?.participants.some(p => p.userId === u.userId)
   );
 
   function formatTime(dateStr: string) {
@@ -296,7 +311,7 @@ export default function MessagesPage() {
   // Get filtered players/users for mention dropdown
   const mentionSuggestions = [
     ...players.map(p => ({ id: p.id, name: p.name, type: 'player' as const })),
-    ...chatUsers.map(u => ({ id: u.user_id, name: u.name, type: u.role as 'player' | 'coach' | 'admin' })),
+    ...chatUsers.map(u => ({ id: u.userId, name: u.name, type: u.role as 'player' | 'coach' | 'admin' })),
   ].filter((item, index, self) =>
     // Remove duplicates by name
     self.findIndex(t => t.name.toLowerCase() === item.name.toLowerCase()) === index
@@ -395,7 +410,7 @@ export default function MessagesPage() {
 
   // Attach event clip
   function attachEventClip(event: Event) {
-    const match = matches.find(m => m.id === event.match_id) || null;
+    const match = matches.find(m => m.id === String(event.match_id)) || null;
     setSelectedClip({ event, match });
     setSelectedEvent(event);
     setShowEventPicker(false);
@@ -478,20 +493,20 @@ export default function MessagesPage() {
                       <div className="space-y-2 max-h-48 overflow-y-auto">
                         {chatUsers.map((chatUser) => (
                           <button
-                            key={chatUser.user_id}
-                            onClick={() => toggleGroupMember(chatUser.user_id)}
+                            key={chatUser.userId}
+                            onClick={() => toggleGroupMember(chatUser.userId)}
                             className={`w-full p-3 flex items-center gap-3 rounded-lg transition-colors text-left ${
-                              selectedGroupMembers.includes(chatUser.user_id)
+                              selectedGroupMembers.includes(chatUser.userId)
                                 ? 'bg-blaze-green/10 border border-blaze-green/30'
                                 : 'bg-blaze-surface-light hover:bg-blaze-surface border border-transparent'
                             }`}
                           >
                             <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                              selectedGroupMembers.includes(chatUser.user_id)
+                              selectedGroupMembers.includes(chatUser.userId)
                                 ? 'bg-blaze-green text-white'
                                 : 'bg-blaze-surface text-blaze-text-secondary'
                             }`}>
-                              {selectedGroupMembers.includes(chatUser.user_id) ? (
+                              {selectedGroupMembers.includes(chatUser.userId) ? (
                                 <Check className="w-4 h-4" />
                               ) : (
                                 <span className="font-medium text-sm">
@@ -548,8 +563,8 @@ export default function MessagesPage() {
                     <div className="divide-y divide-blaze-border">
                       {chatUsers.map((chatUser) => (
                         <button
-                          key={chatUser.user_id}
-                          onClick={() => startNewConversation(chatUser.user_id)}
+                          key={chatUser.userId}
+                          onClick={() => startNewConversation(chatUser.userId)}
                           className="w-full p-4 flex items-center hover:bg-blaze-surface-light transition-colors text-left"
                         >
                           <div className="w-10 h-10 rounded-full bg-blaze-surface flex items-center justify-center mr-3">
@@ -585,7 +600,7 @@ export default function MessagesPage() {
                 ) : (
                   <div className="divide-y divide-blaze-border">
                     {conversations.map((conv) => {
-                      const isGroup = conv.participants.length > 2;
+                      const isGroup = conv.participantIds.length > 2;
                       return (
                         <button
                           key={conv.id}
@@ -611,32 +626,27 @@ export default function MessagesPage() {
                                 <p className="font-medium text-blaze-text truncate">{conv.title}</p>
                                 {isGroup && (
                                   <span className="text-xs text-blaze-text-muted flex-shrink-0">
-                                    ({conv.participants.length})
+                                    ({conv.participantIds.length})
                                   </span>
                                 )}
                               </div>
-                              {conv.last_message && (
+                              {conv.lastMessage && (
                                 <span className="text-xs text-blaze-text-muted flex-shrink-0 ml-2">
-                                  {formatTime(conv.last_message.created_at)}
+                                  {formatTime(conv.lastMessage.createdAt)}
                                 </span>
                               )}
                             </div>
-                            {/* Show participant names for groups */}
+                            {/* Show participant count for groups */}
                             {isGroup && (
                               <p className="text-xs text-blaze-text-muted truncate">
-                                {conv.participants.map(p => p.name).join(', ')}
+                                {conv.participantIds.length} members
                               </p>
                             )}
-                            {conv.last_message && (
+                            {conv.lastMessage && (
                               <p className="text-sm text-blaze-text-secondary truncate mt-0.5">
-                                {conv.last_message.sender_id === user?.id ? 'You: ' : ''}
-                                {conv.last_message.content}
+                                {conv.lastMessage.senderId === user?.id ? 'You: ' : ''}
+                                {conv.lastMessage.content}
                               </p>
-                            )}
-                            {conv.unread_count > 0 && (
-                              <span className="inline-flex items-center justify-center w-5 h-5 bg-blaze-blue text-white text-xs rounded-full mt-1">
-                                {conv.unread_count}
-                              </span>
                             )}
                           </div>
                         </button>
@@ -770,20 +780,20 @@ export default function MessagesPage() {
                             <div className="p-2">
                               {availableUsersToAdd.map((chatUser) => (
                                 <button
-                                  key={chatUser.user_id}
-                                  onClick={() => toggleNewParticipant(chatUser.user_id)}
+                                  key={chatUser.userId}
+                                  onClick={() => toggleNewParticipant(chatUser.userId)}
                                   className={`w-full p-2 flex items-center gap-3 rounded-lg transition-colors text-left ${
-                                    selectedNewParticipants.includes(chatUser.user_id)
+                                    selectedNewParticipants.includes(chatUser.userId)
                                       ? 'bg-blaze-green/10 border border-blaze-green/30'
                                       : 'hover:bg-blaze-surface-light'
                                   }`}
                                 >
                                   <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                                    selectedNewParticipants.includes(chatUser.user_id)
+                                    selectedNewParticipants.includes(chatUser.userId)
                                       ? 'bg-blaze-green text-white'
                                       : 'bg-blaze-surface-light text-blaze-text-secondary'
                                   }`}>
-                                    {selectedNewParticipants.includes(chatUser.user_id) ? (
+                                    {selectedNewParticipants.includes(chatUser.userId) ? (
                                       <Check className="w-4 h-4" />
                                     ) : (
                                       <span className="font-medium text-sm">
@@ -822,23 +832,23 @@ export default function MessagesPage() {
                   {selectedConversation.messages.map((msg) => (
                     <div
                       key={msg.id}
-                      className={`flex ${msg.sender_id === user?.id ? 'justify-end' : 'justify-start'}`}
+                      className={`flex ${msg.senderId === user?.id ? 'justify-end' : 'justify-start'}`}
                     >
                       <div
                         className={`max-w-[70%] rounded-2xl px-4 py-2 ${
-                          msg.sender_id === user?.id
+                          msg.senderId === user?.id
                             ? 'bg-blaze-blue text-white'
                             : 'bg-blaze-surface-light text-blaze-text'
                         }`}
                       >
-                        {msg.sender_id !== user?.id && (
-                          <p className="text-xs font-medium mb-1 opacity-70">{msg.sender_name}</p>
+                        {msg.senderId !== user?.id && (
+                          <p className="text-xs font-medium mb-1 opacity-70">{msg.senderName}</p>
                         )}
 
                         {/* Event Clip Reference */}
-                        {msg.event_type && (
+                        {msg.eventType && !msg.clipId && (
                           <div className={`mb-2 p-3 rounded-lg text-xs border ${
-                            msg.sender_id === user?.id
+                            msg.senderId === user?.id
                               ? 'bg-green-700 border-blaze-blue'
                               : 'bg-blaze-surface-light border-blaze-border'
                           }`}>
@@ -848,31 +858,67 @@ export default function MessagesPage() {
                             </div>
                             <div className="flex items-center gap-2">
                               <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                                msg.sender_id === user?.id ? 'bg-blaze-blue' : getEventColor(msg.event_type)
+                                msg.senderId === user?.id ? 'bg-blaze-blue' : getEventColor(msg.eventType)
                               }`}>
-                                {msg.event_type}
+                                {msg.eventType}
                               </span>
-                              {msg.event_minute !== null && (
+                              {msg.eventMinute !== null && (
                                 <span className="flex items-center opacity-80">
                                   <Play className="w-3 h-3 mr-1" />
-                                  {msg.event_minute}&apos;
+                                  {msg.eventMinute}&apos;
                                 </span>
                               )}
                             </div>
-                            {msg.event_player && (
-                              <p className="mt-1 font-medium">{msg.event_player}</p>
+                            {msg.eventPlayer && (
+                              <p className="mt-1 font-medium">{msg.eventPlayer}</p>
                             )}
-                            {msg.match_info && (
-                              <p className="opacity-70 mt-0.5">{msg.match_info}</p>
+                            {msg.matchInfo && (
+                              <p className="opacity-70 mt-0.5">{msg.matchInfo}</p>
                             )}
                           </div>
                         )}
 
-                        <p>{renderMessageContent(msg.content, msg.sender_id === user?.id)}</p>
+                        {/* Video Clip Card */}
+                        {msg.clipId && (
+                          <div className={`mb-2 p-3 rounded-lg text-xs border ${
+                            msg.senderId === user?.id
+                              ? 'bg-blue-800/60 border-blue-500/50'
+                              : 'bg-blaze-surface-light border-blaze-border'
+                          }`}>
+                            <div className="flex items-center gap-2 mb-1">
+                              <Film className="w-3 h-3" />
+                              <span className="font-semibold uppercase tracking-wide">Video Clip</span>
+                            </div>
+                            <p className="font-medium mt-1">{msg.clipTitle || 'Untitled Clip'}</p>
+                            {msg.eventType && (
+                              <div className="flex items-center gap-2 mt-1">
+                                <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                                  msg.senderId === user?.id ? 'bg-blaze-blue' : getEventColor(msg.eventType)
+                                }`}>
+                                  {msg.eventType}
+                                </span>
+                                {msg.eventPlayer && (
+                                  <span className="opacity-80">{msg.eventPlayer}</span>
+                                )}
+                              </div>
+                            )}
+                            <button
+                              onClick={() => window.open(`/clips`, '_blank')}
+                              className={`mt-2 flex items-center gap-1 text-xs font-medium ${
+                                msg.senderId === user?.id ? 'text-blue-200 hover:text-white' : 'text-blaze-blue hover:text-blaze-blue-light'
+                              }`}
+                            >
+                              <Play className="w-3 h-3" />
+                              View Clip
+                            </button>
+                          </div>
+                        )}
+
+                        <p>{renderMessageContent(msg.content, msg.senderId === user?.id)}</p>
                         <p className={`text-xs mt-1 ${
-                          msg.sender_id === user?.id ? 'text-green-200' : 'text-blaze-text-muted'
+                          msg.senderId === user?.id ? 'text-green-200' : 'text-blaze-text-muted'
                         }`}>
-                          {formatTime(msg.created_at)}
+                          {formatTime(msg.createdAt)}
                         </p>
                       </div>
                     </div>
@@ -917,7 +963,7 @@ export default function MessagesPage() {
                               </span>
                             </div>
                             <div className="text-xs text-blaze-text-secondary mt-1">
-                              {match.home_score} - {match.away_score}
+                              {match.homeScore} - {match.awayScore}
                             </div>
                           </button>
                         ))}

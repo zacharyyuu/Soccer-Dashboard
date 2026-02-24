@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Plus, Edit2, Trash2, User, ChevronDown, X, Users } from 'lucide-react';
 import { playersAPI, Player, PlayerCreate } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 
 // Available teams
 const TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
@@ -28,8 +29,8 @@ const POSITIONS = [
 const POSITION_CATEGORIES = ['Goalkeeper', 'Defender', 'Midfielder', 'Forward'];
 
 export default function PlayersPage() {
-  const { isAdmin, isCoach } = useAuth();
-  const canManagePlayers = isAdmin || isCoach;
+  const { hasCapability } = usePermissions();
+  const canManagePlayers = hasCapability('managePlayers');
 
   const [players, setPlayers] = useState<Player[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,7 +41,7 @@ export default function PlayersPage() {
     name: '',
     number: undefined,
     position: '',
-    alternative_positions: '',
+    alternativePositions: '',
     team: '',
   });
   const [showAltPositions, setShowAltPositions] = useState(false);
@@ -67,7 +68,7 @@ export default function PlayersPage() {
     try {
       const dataToSend = {
         ...formData,
-        alternative_positions: selectedAltPositions.length > 0
+        alternativePositions: selectedAltPositions.length > 0
           ? selectedAltPositions.join(',')
           : undefined,
       };
@@ -78,7 +79,7 @@ export default function PlayersPage() {
       }
       setShowModal(false);
       setEditingPlayer(null);
-      setFormData({ name: '', number: undefined, position: '', alternative_positions: '', team: '' });
+      setFormData({ name: '', number: undefined, position: '', alternativePositions: '', team: '' });
       setSelectedAltPositions([]);
       setShowAltPositions(false);
       fetchPlayers();
@@ -102,7 +103,7 @@ export default function PlayersPage() {
     return pos ? pos.label : value;
   }
 
-  async function handleDelete(id: number) {
+  async function handleDelete(id: string) {
     if (!confirm('Are you sure you want to delete this player?')) return;
     try {
       await playersAPI.delete(id);
@@ -119,21 +120,21 @@ export default function PlayersPage() {
       name: player.name,
       number: player.number ?? undefined,
       position: player.position ?? '',
-      alternative_positions: player.alternative_positions ?? '',
+      alternativePositions: player.alternativePositions ?? '',
       team: player.team ?? '',
     });
     setSelectedAltPositions(
-      player.alternative_positions
-        ? player.alternative_positions.split(',').filter(p => p.trim())
+      player.alternativePositions
+        ? player.alternativePositions.split(',').filter(p => p.trim())
         : []
     );
-    setShowAltPositions(!!player.alternative_positions);
+    setShowAltPositions(!!player.alternativePositions);
     setShowModal(true);
   }
 
   function openAddModal() {
     setEditingPlayer(null);
-    setFormData({ name: '', number: undefined, position: '', alternative_positions: '', team: '' });
+    setFormData({ name: '', number: undefined, position: '', alternativePositions: '', team: '' });
     setSelectedAltPositions([]);
     setShowAltPositions(false);
     setShowModal(true);
@@ -221,7 +222,7 @@ export default function PlayersPage() {
                           {getPositionLabel(player.position)}
                         </span>
                       )}
-                      {player.alternative_positions && player.alternative_positions.split(',').map(pos => (
+                      {player.alternativePositions && player.alternativePositions.split(',').map(pos => (
                         <span
                           key={pos}
                           className="px-2 py-0.5 bg-blaze-surface-light text-blaze-text-secondary text-xs rounded-full"
@@ -229,7 +230,7 @@ export default function PlayersPage() {
                           {getPositionLabel(pos.trim())}
                         </span>
                       ))}
-                      {!player.position && !player.alternative_positions && (
+                      {!player.position && !player.alternativePositions && (
                         <span className="text-sm text-blaze-text-muted">No position</span>
                       )}
                     </div>

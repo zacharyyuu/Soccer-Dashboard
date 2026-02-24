@@ -3,6 +3,7 @@ import type { AppProps } from 'next/app';
 import { useRouter } from 'next/router';
 import Layout from '@/components/Layout';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { PermissionsProvider } from '@/contexts/PermissionsContext';
 import ProtectedRoute from '@/components/ProtectedRoute';
 
 const publicPages = ['/login', '/register'];
@@ -21,11 +22,13 @@ export default function App({ Component, pageProps }: AppProps) {
 
   return (
     <AuthProvider>
-      <ProtectedRoute>
-        <Layout>
-          <Component {...pageProps} />
-        </Layout>
-      </ProtectedRoute>
+      <PermissionsProvider>
+        <ProtectedRoute>
+          <Layout>
+            <Component {...pageProps} />
+          </Layout>
+        </ProtectedRoute>
+      </PermissionsProvider>
     </AuthProvider>
   );
 }

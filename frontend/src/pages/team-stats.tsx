@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Check, Square, CheckSquare, ChevronLeft, ChevronRight } from 'lucide-react';
-import { matchesAPI, statsAPI, playersAPI, leagueAPI, authAPI, Match, PlayerStats, Player, LeagueTable, Team } from '@/lib/api';
+import { matchesAPI, statsAPI, playersAPI, leagueAPI, teamsAPI } from '@/lib/api';
+import type { Match, PlayerStats, Player, LeagueTable, Team } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
 type HalfView = 'total' | 'first' | 'second';
 
 export default function TeamStatsPage() {
-  const { isAdmin, isPlayer } = useAuth();
+  const { user, isAdmin, isPlayer } = useAuth();
   const [matches, setMatches] = useState<Match[]>([]);
   const [allStats, setAllStats] = useState<PlayerStats[]>([]);
   const [players, setPlayers] = useState<Player[]>([]);
   const [userTeams, setUserTeams] = useState<Team[]>([]);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
-  const [selectedMatchIds, setSelectedMatchIds] = useState<Set<number>>(new Set());
+  const [selectedMatchIds, setSelectedMatchIds] = useState<Set<string>>(new Set());
   const [halfView, setHalfView] = useState<HalfView>('total');
   const [loading, setLoading] = useState(true);
   const [teamsLoading, setTeamsLoading] = useState(true);
@@ -42,7 +43,7 @@ export default function TeamStatsPage() {
       } else {
         // Coaches fetch their joined teams
         try {
-          const teams = await authAPI.getMyTeams();
+          const teams = await teamsAPI.getMyTeams(user!.id);
           setUserTeams(teams);
           // Set default team to first available team
           if (teams.length > 0 && !selectedTeam) {
@@ -114,7 +115,7 @@ export default function TeamStatsPage() {
 
   // Get stats only for selected matches, filtered by half view
   const selectedStats = allStats.filter(s => {
-    if (!selectedMatchIds.has(s.match_id)) return false;
+    if (!selectedMatchIds.has(s.matchId)) return false;
     if (halfView === 'total') return s.half === null || s.half === undefined;
     if (halfView === 'first') return s.half === 1;
     if (halfView === 'second') return s.half === 2;
@@ -139,8 +140,8 @@ export default function TeamStatsPage() {
     return '2nd Half';
   }
 
-  // Build a player_id → team lookup
-  const playerTeamMap = new Map<number, string>();
+  // Build a playerId → team lookup
+  const playerTeamMap = new Map<string, string>();
   players.forEach(p => {
     if (p.team) playerTeamMap.set(p.id, p.team);
   });
@@ -149,8 +150,8 @@ export default function TeamStatsPage() {
   const ourStats: PlayerStats[] = [];
   const oppStats: PlayerStats[] = [];
   selectedStats.forEach(s => {
-    const playerTeam = playerTeamMap.get(s.player_id);
-    const match = matches.find(m => m.id === s.match_id);
+    const playerTeam = playerTeamMap.get(s.playerId);
+    const match = matches.find(m => m.id === s.matchId);
     if (!match) return;
     // Player belongs to "our team" if their team matches the match team,
     // or if they have no team set (pre-StatsBomb data only tracked our players)
@@ -167,28 +168,28 @@ export default function TeamStatsPage() {
       goals: stats.reduce((sum, s) => sum + s.goals, 0),
       assists: stats.reduce((sum, s) => sum + s.assists, 0),
       shots: stats.reduce((sum, s) => sum + (s.shots || 0), 0),
-      shotsOnTarget: stats.reduce((sum, s) => sum + (s.shots_on_target || 0), 0),
+      shotsOnTarget: stats.reduce((sum, s) => sum + (s.shotsOnTarget || 0), 0),
       xg: stats.reduce((sum, s) => sum + (s.xg || 0), 0),
-      passesCompleted: stats.reduce((sum, s) => sum + s.passes_completed, 0),
-      passesAttempted: stats.reduce((sum, s) => sum + s.passes_attempted, 0),
-      longPassesCompleted: stats.reduce((sum, s) => sum + (s.long_passes_completed || 0), 0),
-      longPassesAttempted: stats.reduce((sum, s) => sum + (s.long_passes_attempted || 0), 0),
-      crossesCompleted: stats.reduce((sum, s) => sum + (s.crosses_completed || 0), 0),
-      crossesAttempted: stats.reduce((sum, s) => sum + (s.crosses_attempted || 0), 0),
-      passesFinalThirdCompleted: stats.reduce((sum, s) => sum + (s.passes_final_third_completed || 0), 0),
-      passesFinalThirdAttempted: stats.reduce((sum, s) => sum + (s.passes_final_third_attempted || 0), 0),
-      dribblesCompleted: stats.reduce((sum, s) => sum + (s.dribbles_completed || 0), 0),
-      dribblesAttempted: stats.reduce((sum, s) => sum + (s.dribbles_attempted || 0), 0),
-      duelsWon: stats.reduce((sum, s) => sum + (s.duels_won || 0), 0),
-      duelsTotal: stats.reduce((sum, s) => sum + (s.duels_total || 0), 0),
+      passesCompleted: stats.reduce((sum, s) => sum + s.passesCompleted, 0),
+      passesAttempted: stats.reduce((sum, s) => sum + s.passesAttempted, 0),
+      longPassesCompleted: stats.reduce((sum, s) => sum + (s.longPassesCompleted || 0), 0),
+      longPassesAttempted: stats.reduce((sum, s) => sum + (s.longPassesAttempted || 0), 0),
+      crossesCompleted: stats.reduce((sum, s) => sum + (s.crossesCompleted || 0), 0),
+      crossesAttempted: stats.reduce((sum, s) => sum + (s.crossesAttempted || 0), 0),
+      passesFinalThirdCompleted: stats.reduce((sum, s) => sum + (s.passesFinalThirdCompleted || 0), 0),
+      passesFinalThirdAttempted: stats.reduce((sum, s) => sum + (s.passesFinalThirdAttempted || 0), 0),
+      dribblesCompleted: stats.reduce((sum, s) => sum + (s.dribblesCompleted || 0), 0),
+      dribblesAttempted: stats.reduce((sum, s) => sum + (s.dribblesAttempted || 0), 0),
+      duelsWon: stats.reduce((sum, s) => sum + (s.duelsWon || 0), 0),
+      duelsTotal: stats.reduce((sum, s) => sum + (s.duelsTotal || 0), 0),
       interceptions: stats.reduce((sum, s) => sum + (s.interceptions || 0), 0),
       clearances: stats.reduce((sum, s) => sum + (s.clearances || 0), 0),
       tackles: stats.reduce((sum, s) => sum + s.tackles, 0),
-      tacklesWon: stats.reduce((sum, s) => sum + (s.tackles_won || 0), 0),
+      tacklesWon: stats.reduce((sum, s) => sum + (s.tacklesWon || 0), 0),
       fouls: stats.reduce((sum, s) => sum + (s.fouls || 0), 0),
-      foulsSuffered: stats.reduce((sum, s) => sum + (s.fouls_suffered || 0), 0),
-      yellowCards: stats.reduce((sum, s) => sum + (s.yellow_cards || 0), 0),
-      redCards: stats.reduce((sum, s) => sum + (s.red_cards || 0), 0),
+      foulsSuffered: stats.reduce((sum, s) => sum + (s.foulsSuffered || 0), 0),
+      yellowCards: stats.reduce((sum, s) => sum + (s.yellowCards || 0), 0),
+      redCards: stats.reduce((sum, s) => sum + (s.redCards || 0), 0),
     };
   }
 
@@ -196,8 +197,8 @@ export default function TeamStatsPage() {
   const theirs = sumStats(oppStats);
 
   // Use match scores for goals (more reliable than summing from stats)
-  const ourGoals = selectedMatches.reduce((sum, m) => sum + m.home_score, 0);
-  const oppGoals = selectedMatches.reduce((sum, m) => sum + m.away_score, 0);
+  const ourGoals = selectedMatches.reduce((sum, m) => sum + m.homeScore, 0);
+  const oppGoals = selectedMatches.reduce((sum, m) => sum + m.awayScore, 0);
 
   // Possession estimate from pass volume
   const totalPasses = ours.passesAttempted + theirs.passesAttempted;
@@ -217,7 +218,7 @@ export default function TeamStatsPage() {
     { label: 'Fouls', ours: ours.fouls, theirs: theirs.fouls },
   ];
 
-  function toggleMatch(matchId: number) {
+  function toggleMatch(matchId: string) {
     const newSelected = new Set(selectedMatchIds);
     if (newSelected.has(matchId)) {
       newSelected.delete(matchId);
@@ -236,9 +237,9 @@ export default function TeamStatsPage() {
   }
 
   function getResultBadge(match: Match) {
-    if (match.home_score > match.away_score) {
+    if (match.homeScore > match.awayScore) {
       return <span className="px-2 py-0.5 text-xs font-medium bg-blaze-green/20 text-blaze-green rounded">W</span>;
-    } else if (match.home_score < match.away_score) {
+    } else if (match.homeScore < match.awayScore) {
       return <span className="px-2 py-0.5 text-xs font-medium bg-red-500/20 text-red-400 rounded">L</span>;
     }
     return <span className="px-2 py-0.5 text-xs font-medium bg-yellow-500/20 text-yellow-400 rounded">D</span>;
@@ -380,7 +381,7 @@ export default function TeamStatsPage() {
                             {new Date(match.date).toLocaleDateString()}
                           </p>
                           <p className="text-sm font-medium">
-                            {match.home_score} - {match.away_score}
+                            {match.homeScore} - {match.awayScore}
                           </p>
                         </div>
                         {match.team && selectedTeam === 'All Teams' && (
@@ -447,19 +448,19 @@ export default function TeamStatsPage() {
                 <div className="grid grid-cols-3 gap-4 text-center">
                   <div>
                     <p className="text-2xl font-bold text-blaze-green">
-                      {selectedMatches.filter(m => m.home_score > m.away_score).length}
+                      {selectedMatches.filter(m => m.homeScore > m.awayScore).length}
                     </p>
                     <p className="text-sm text-blaze-text-secondary">Wins</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-yellow-600">
-                      {selectedMatches.filter(m => m.home_score === m.away_score).length}
+                      {selectedMatches.filter(m => m.homeScore === m.awayScore).length}
                     </p>
                     <p className="text-sm text-blaze-text-secondary">Draws</p>
                   </div>
                   <div>
                     <p className="text-2xl font-bold text-red-600">
-                      {selectedMatches.filter(m => m.home_score < m.away_score).length}
+                      {selectedMatches.filter(m => m.homeScore < m.awayScore).length}
                     </p>
                     <p className="text-sm text-blaze-text-secondary">Losses</p>
                   </div>
@@ -479,9 +480,9 @@ export default function TeamStatsPage() {
             {leagueTables.map(table => (
               <div key={table.id} className="bg-blaze-surface rounded-xl shadow-sm overflow-hidden">
                 <div className="px-6 py-4 border-b bg-blaze-surface-light">
-                  <h3 className="font-semibold text-blaze-text">{table.league_name}</h3>
+                  <h3 className="font-semibold text-blaze-text">{table.leagueName}</h3>
                   <p className="text-xs text-blaze-text-secondary">
-                    Updated: {new Date(table.updated_at).toLocaleDateString()}
+                    Updated: {new Date(table.updatedAt).toLocaleDateString()}
                   </p>
                 </div>
 
@@ -512,12 +513,12 @@ export default function TeamStatsPage() {
                             .map(standing => (
                               <tr
                                 key={standing.id}
-                                className={standing.is_our_team ? 'bg-blaze-green/10 font-medium text-blaze-text' : 'hover:bg-blaze-surface-light text-blaze-text'}
+                                className={standing.isOurTeam ? 'bg-blaze-green/10 font-medium text-blaze-text' : 'hover:bg-blaze-surface-light text-blaze-text'}
                               >
                                 <td className="px-3 py-2">{standing.position}</td>
                                 <td className="px-3 py-2">
-                                  {standing.team_name}
-                                  {standing.is_our_team === 1 && (
+                                  {standing.teamName}
+                                  {standing.isOurTeam && (
                                     <span className="ml-2 text-xs text-blaze-green">(Us)</span>
                                   )}
                                 </td>
@@ -525,9 +526,9 @@ export default function TeamStatsPage() {
                                 <td className="px-3 py-2 text-center">{standing.won}</td>
                                 <td className="px-3 py-2 text-center">{standing.drawn}</td>
                                 <td className="px-3 py-2 text-center">{standing.lost}</td>
-                                <td className="px-3 py-2 text-center">{standing.goals_for}</td>
-                                <td className="px-3 py-2 text-center">{standing.goals_against}</td>
-                                <td className="px-3 py-2 text-center">{standing.goal_difference}</td>
+                                <td className="px-3 py-2 text-center">{standing.goalsFor}</td>
+                                <td className="px-3 py-2 text-center">{standing.goalsAgainst}</td>
+                                <td className="px-3 py-2 text-center">{standing.goalDifference}</td>
                                 <td className="px-3 py-2 text-center font-bold">{standing.points}</td>
                               </tr>
                             ))}

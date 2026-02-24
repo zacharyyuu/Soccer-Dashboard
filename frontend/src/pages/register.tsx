@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
-import { authAPI } from '@/lib/api';
 import { UserPlus, AlertCircle, CheckCircle, Plus, X, Users, User } from 'lucide-react';
 
 type RegistrationType = 'player' | 'coach';
@@ -11,11 +10,13 @@ export default function RegisterPage() {
   const [registrationType, setRegistrationType] = useState<RegistrationType>('player');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [teamCodes, setTeamCodes] = useState<string[]>(['']);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, signUp } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
@@ -47,6 +48,18 @@ export default function RegisterPage() {
     setError('');
     setIsLoading(true);
 
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters');
+      setIsLoading(false);
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setError('Passwords do not match');
+      setIsLoading(false);
+      return;
+    }
+
     // Filter out empty team codes
     const validCodes = teamCodes.filter(code => code.trim().length > 0);
 
@@ -58,15 +71,26 @@ export default function RegisterPage() {
     }
 
     try {
-      await authAPI.register({
+      await signUp({
         name,
         email,
-        team_codes: validCodes.length > 0 ? validCodes : undefined,
-        requested_role: registrationType
+        password,
+        requestedRole: registrationType,
+        teamCodes: validCodes.length > 0 ? validCodes : undefined,
       });
       setSuccess(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
+      const message = err instanceof Error ? err.message : 'Registration failed';
+      // Friendly Firebase error messages
+      if (message.includes('email-already-in-use')) {
+        setError('An account with this email already exists');
+      } else if (message.includes('weak-password')) {
+        setError('Password is too weak. Use at least 6 characters.');
+      } else if (message.includes('invalid-email')) {
+        setError('Please enter a valid email address');
+      } else {
+        setError(message);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -81,7 +105,7 @@ export default function RegisterPage() {
           </div>
           <h1 className="text-2xl font-bold text-blaze-text mb-2">Registration Submitted!</h1>
           <p className="text-blaze-text-secondary mb-6">
-            Your registration is pending approval. Once approved, you will receive an access code to log in.
+            Your account has been created and is pending approval. Once an admin approves your account, you can sign in with your email and password.
           </p>
           <Link
             href="/login"
@@ -172,6 +196,38 @@ export default function RegisterPage() {
           </div>
 
           <div>
+            <label htmlFor="password" className="block text-sm font-medium text-blaze-text-secondary mb-1">
+              Password *
+            </label>
+            <input
+              id="password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full px-4 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue focus:border-green-500"
+              placeholder="At least 6 characters"
+              minLength={6}
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="confirmPassword" className="block text-sm font-medium text-blaze-text-secondary mb-1">
+              Confirm Password *
+            </label>
+            <input
+              id="confirmPassword"
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full px-4 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue focus:border-green-500"
+              placeholder="Re-enter your password"
+              minLength={6}
+              required
+            />
+          </div>
+
+          <div>
             <label className="block text-sm font-medium text-blaze-text-secondary mb-1">
               Team Codes {registrationType === 'coach' && <span className="text-red-500">*</span>}
             </label>
@@ -217,7 +273,7 @@ export default function RegisterPage() {
 
           <button
             type="submit"
-            disabled={!name || !email || isLoading}
+            disabled={!name || !email || !password || !confirmPassword || isLoading}
             className="w-full py-3 px-4 bg-blaze-blue text-white font-medium rounded-lg hover:bg-blaze-blue-light focus:outline-none focus:ring-2 focus:ring-blaze-blue focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors mt-6"
           >
             {isLoading ? (
@@ -233,7 +289,7 @@ export default function RegisterPage() {
 
         <div className="mt-6 pt-6 border-t border-blaze-border text-center">
           <p className="text-blaze-text-secondary">
-            Already have an access code?{' '}
+            Already have an account?{' '}
             <Link href="/login" className="text-blaze-green hover:text-green-700 font-medium">
               Sign in
             </Link>

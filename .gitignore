@@ -55,5 +55,8 @@ data/*.csv
 *.webm
 *.m4v
 
+# Firebase
+.firebase/
+
 # Build artifacts
 frontend/tsconfig.tsbuildinfo

@@ -19,7 +19,7 @@ const SUGGESTED_QUESTIONS = [
 
 export default function CoachAIPage() {
   const [players, setPlayers] = useState<Player[]>([]);
-  const [selectedPlayer, setSelectedPlayer] = useState<number | null>(null);
+  const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -52,7 +52,7 @@ export default function CoachAIPage() {
 
     try {
       const response: CoachAIResponse = await coachAPI.chat({
-        player_id: selectedPlayer || undefined,
+        player_id: selectedPlayer ? parseInt(selectedPlayer) || undefined : undefined,
         question: userMessage,
         include_stats: true,
       });
@@ -77,7 +77,7 @@ export default function CoachAIPage() {
     setInput(question);
   }
 
-  function getPlayerName(id: number | null) {
+  function getPlayerName(id: string | null) {
     if (!id) return 'General';
     return players.find(p => p.id === id)?.name || 'Unknown';
   }
@@ -93,7 +93,7 @@ export default function CoachAIPage() {
           <label className="text-sm text-blaze-text-secondary">Analyze player:</label>
           <select
             value={selectedPlayer || ''}
-            onChange={(e) => setSelectedPlayer(e.target.value ? Number(e.target.value) : null)}
+            onChange={(e) => setSelectedPlayer(e.target.value || null)}
             className="px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue"
           >
             <option value="">General advice</option>

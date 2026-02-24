@@ -8,15 +8,15 @@ const POSITIONS = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LW', 'RW', 'ST']
 const COMPETITIONS = ['League', 'Cup', 'Friendly', 'Tournament'];
 
 interface QuickStats {
-  minutes_played: number;
+  minutesPlayed: number;
   goals: number;
   assists: number;
   shots: number;
-  shots_on_target: number;
-  passes_completed: number;
-  passes_attempted: number;
+  shotsOnTarget: number;
+  passesCompleted: number;
+  passesAttempted: number;
   tackles: number;
-  tackles_won: number;
+  tacklesWon: number;
 }
 
 export default function MatchCenterPage() {
@@ -24,7 +24,7 @@ export default function MatchCenterPage() {
   const [step, setStep] = useState(1);
   const [players, setPlayers] = useState<Player[]>([]);
   const [saving, setSaving] = useState(false);
-  const [matchId, setMatchId] = useState<number | null>(null);
+  const [matchId, setMatchId] = useState<string | null>(null);
 
   // Step 1: Game Details
   const [gameDetails, setGameDetails] = useState({
@@ -33,23 +33,23 @@ export default function MatchCenterPage() {
     opponent: '',
     competition: COMPETITIONS[0],
     venue: '',
-    home_score: 0,
-    away_score: 0,
+    homeScore: 0,
+    awayScore: 0,
   });
 
   // Step 2: Player Stats
-  const [selectedPlayer, setSelectedPlayer] = useState<number | null>(null);
+  const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
   const [position, setPosition] = useState('CM');
   const [quickStats, setQuickStats] = useState<QuickStats>({
-    minutes_played: 90,
+    minutesPlayed: 90,
     goals: 0,
     assists: 0,
     shots: 0,
-    shots_on_target: 0,
-    passes_completed: 0,
-    passes_attempted: 0,
+    shotsOnTarget: 0,
+    passesCompleted: 0,
+    passesAttempted: 0,
     tackles: 0,
-    tackles_won: 0,
+    tacklesWon: 0,
   });
 
   useEffect(() => {
@@ -74,8 +74,8 @@ export default function MatchCenterPage() {
         date: new Date(gameDetails.date).toISOString(),
         opponent: gameDetails.opponent,
         team: gameDetails.team,
-        home_score: gameDetails.home_score,
-        away_score: gameDetails.away_score,
+        homeScore: gameDetails.homeScore,
+        awayScore: gameDetails.awayScore,
         venue: gameDetails.venue,
         notes: gameDetails.competition,
       };
@@ -96,8 +96,8 @@ export default function MatchCenterPage() {
     setSaving(true);
     try {
       const statsData: PlayerStatsCreate = {
-        player_id: selectedPlayer,
-        match_id: matchId,
+        playerId: selectedPlayer,
+        matchId: matchId,
         ...quickStats,
       };
       await statsAPI.create(statsData);
@@ -110,8 +110,8 @@ export default function MatchCenterPage() {
     }
   }
 
-  const result = gameDetails.home_score > gameDetails.away_score ? 'WIN' :
-                 gameDetails.home_score < gameDetails.away_score ? 'LOSS' : 'DRAW';
+  const result = gameDetails.homeScore > gameDetails.awayScore ? 'WIN' :
+                 gameDetails.homeScore < gameDetails.awayScore ? 'LOSS' : 'DRAW';
 
   return (
     <div className="max-w-2xl mx-auto">
@@ -214,12 +214,12 @@ export default function MatchCenterPage() {
                   <p className="text-sm text-blaze-text-secondary mb-1">Us</p>
                   <div className="flex items-center space-x-2">
                     <button
-                      onClick={() => setGameDetails({ ...gameDetails, home_score: Math.max(0, gameDetails.home_score - 1) })}
+                      onClick={() => setGameDetails({ ...gameDetails, homeScore: Math.max(0, gameDetails.homeScore - 1) })}
                       className="w-10 h-10 bg-blaze-surface rounded-lg text-xl font-bold"
                     >-</button>
-                    <span className="text-4xl font-bold w-12 text-center">{gameDetails.home_score}</span>
+                    <span className="text-4xl font-bold w-12 text-center">{gameDetails.homeScore}</span>
                     <button
-                      onClick={() => setGameDetails({ ...gameDetails, home_score: gameDetails.home_score + 1 })}
+                      onClick={() => setGameDetails({ ...gameDetails, homeScore: gameDetails.homeScore + 1 })}
                       className="w-10 h-10 bg-blaze-green/100 text-white rounded-lg text-xl font-bold"
                     >+</button>
                   </div>
@@ -229,12 +229,12 @@ export default function MatchCenterPage() {
                   <p className="text-sm text-blaze-text-secondary mb-1">Them</p>
                   <div className="flex items-center space-x-2">
                     <button
-                      onClick={() => setGameDetails({ ...gameDetails, away_score: Math.max(0, gameDetails.away_score - 1) })}
+                      onClick={() => setGameDetails({ ...gameDetails, awayScore: Math.max(0, gameDetails.awayScore - 1) })}
                       className="w-10 h-10 bg-blaze-surface rounded-lg text-xl font-bold"
                     >-</button>
-                    <span className="text-4xl font-bold w-12 text-center">{gameDetails.away_score}</span>
+                    <span className="text-4xl font-bold w-12 text-center">{gameDetails.awayScore}</span>
                     <button
-                      onClick={() => setGameDetails({ ...gameDetails, away_score: gameDetails.away_score + 1 })}
+                      onClick={() => setGameDetails({ ...gameDetails, awayScore: gameDetails.awayScore + 1 })}
                       className="w-10 h-10 bg-red-500 text-white rounded-lg text-xl font-bold"
                     >+</button>
                   </div>
@@ -271,7 +271,7 @@ export default function MatchCenterPage() {
                 <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Player</label>
                 <select
                   value={selectedPlayer || ''}
-                  onChange={(e) => setSelectedPlayer(Number(e.target.value))}
+                  onChange={(e) => setSelectedPlayer(e.target.value || null)}
                   className="w-full px-3 py-3 border border-blaze-border rounded-lg"
                 >
                   {players.map(p => (
@@ -298,13 +298,13 @@ export default function MatchCenterPage() {
                 type="range"
                 min="0"
                 max="120"
-                value={quickStats.minutes_played}
-                onChange={(e) => setQuickStats({ ...quickStats, minutes_played: Number(e.target.value) })}
+                value={quickStats.minutesPlayed}
+                onChange={(e) => setQuickStats({ ...quickStats, minutesPlayed: Number(e.target.value) })}
                 className="w-full"
               />
               <div className="flex justify-between text-sm text-blaze-text-secondary">
                 <span>0</span>
-                <span className="font-medium text-blaze-text">{quickStats.minutes_played} min</span>
+                <span className="font-medium text-blaze-text">{quickStats.minutesPlayed} min</span>
                 <span>120</span>
               </div>
             </div>
@@ -335,8 +335,8 @@ export default function MatchCenterPage() {
               />
               <StatCounter
                 label="On Target"
-                value={quickStats.shots_on_target}
-                onChange={(v) => setQuickStats({ ...quickStats, shots_on_target: Math.min(v, quickStats.shots) })}
+                value={quickStats.shotsOnTarget}
+                onChange={(v) => setQuickStats({ ...quickStats, shotsOnTarget: Math.min(v, quickStats.shots) })}
                 color="gray"
               />
             </div>
@@ -350,8 +350,8 @@ export default function MatchCenterPage() {
                   <input
                     type="number"
                     min="0"
-                    value={quickStats.passes_completed}
-                    onChange={(e) => setQuickStats({ ...quickStats, passes_completed: Number(e.target.value) })}
+                    value={quickStats.passesCompleted}
+                    onChange={(e) => setQuickStats({ ...quickStats, passesCompleted: Number(e.target.value) })}
                     className="w-full px-3 py-2 border border-blaze-border rounded-lg text-center text-lg"
                   />
                 </div>
@@ -360,15 +360,15 @@ export default function MatchCenterPage() {
                   <input
                     type="number"
                     min="0"
-                    value={quickStats.passes_attempted}
-                    onChange={(e) => setQuickStats({ ...quickStats, passes_attempted: Number(e.target.value) })}
+                    value={quickStats.passesAttempted}
+                    onChange={(e) => setQuickStats({ ...quickStats, passesAttempted: Number(e.target.value) })}
                     className="w-full px-3 py-2 border border-blaze-border rounded-lg text-center text-lg"
                   />
                 </div>
               </div>
-              {quickStats.passes_attempted > 0 && (
+              {quickStats.passesAttempted > 0 && (
                 <p className="text-center mt-2 text-sm text-blaze-text-secondary">
-                  Accuracy: {Math.round((quickStats.passes_completed / quickStats.passes_attempted) * 100)}%
+                  Accuracy: {Math.round((quickStats.passesCompleted / quickStats.passesAttempted) * 100)}%
                 </p>
               )}
             </div>
@@ -383,8 +383,8 @@ export default function MatchCenterPage() {
               />
               <StatCounter
                 label="Won"
-                value={quickStats.tackles_won}
-                onChange={(v) => setQuickStats({ ...quickStats, tackles_won: Math.min(v, quickStats.tackles) })}
+                value={quickStats.tacklesWon}
+                onChange={(v) => setQuickStats({ ...quickStats, tacklesWon: Math.min(v, quickStats.tackles) })}
                 color="yellow"
               />
             </div>
@@ -424,7 +424,7 @@ export default function MatchCenterPage() {
           <div className="bg-blaze-surface-light rounded-lg p-4 mb-6">
             <p className="text-sm text-blaze-text-secondary mb-1">Match Result</p>
             <p className="text-xl font-bold">
-              vs {gameDetails.opponent}: {gameDetails.home_score} - {gameDetails.away_score}
+              vs {gameDetails.opponent}: {gameDetails.homeScore} - {gameDetails.awayScore}
             </p>
           </div>
 
@@ -438,7 +438,7 @@ export default function MatchCenterPage() {
               <p className="text-xs text-blaze-text-secondary">Assists</p>
             </div>
             <div className="bg-purple-50 rounded-lg p-3">
-              <p className="text-2xl font-bold text-purple-600">{quickStats.minutes_played}</p>
+              <p className="text-2xl font-bold text-purple-600">{quickStats.minutesPlayed}</p>
               <p className="text-xs text-blaze-text-secondary">Minutes</p>
             </div>
           </div>
@@ -454,19 +454,19 @@ export default function MatchCenterPage() {
                   opponent: '',
                   competition: COMPETITIONS[0],
                   venue: '',
-                  home_score: 0,
-                  away_score: 0,
+                  homeScore: 0,
+                  awayScore: 0,
                 });
                 setQuickStats({
-                  minutes_played: 90,
+                  minutesPlayed: 90,
                   goals: 0,
                   assists: 0,
                   shots: 0,
-                  shots_on_target: 0,
-                  passes_completed: 0,
-                  passes_attempted: 0,
+                  shotsOnTarget: 0,
+                  passesCompleted: 0,
+                  passesAttempted: 0,
                   tackles: 0,
-                  tackles_won: 0,
+                  tacklesWon: 0,
                 });
               }}
               className="flex-1 py-3 border border-blaze-border rounded-xl font-medium"

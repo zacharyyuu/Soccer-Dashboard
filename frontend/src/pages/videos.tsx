@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import Layout from '@/components/Layout';
 import { videosAPI, matchesAPI, MatchVideo, Match, UploadProgress } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
 
 function formatDate(dateString: string): string {
@@ -17,17 +18,19 @@ function formatDuration(seconds: number | null): string {
 }
 
 export default function VideosPage() {
-  const { isAdmin, isCoach, isPlayer } = useAuth();
+  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
   const [videos, setVideos] = useState<MatchVideo[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ progress: number; message: string; phase: string } | null>(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
-  const [uploadMatchId, setUploadMatchId] = useState<number | ''>('');
+  const [uploadMatchId, setUploadMatchId] = useState<string>('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [filterMatchId, setFilterMatchId] = useState<number | ''>('');
+  const [filterMatchId, setFilterMatchId] = useState<string>('');
+  const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -40,7 +43,7 @@ export default function VideosPage() {
       const [videosData, matchesData] = await Promise.all([
         videosAPI.getAll(filterMatchId || undefined),
         matchesAPI.getAll(),
-      ]);
+      ]) as [MatchVideo[], Match[]];
       setVideos(videosData);
       setMatches(matchesData);
     } catch (error) {
@@ -50,6 +53,29 @@ export default function VideosPage() {
     }
   }
 
+  // Load thumbnail URLs asynchronously
+  useEffect(() => {
+    async function loadThumbnails() {
+      const urls: Record<string, string> = {};
+      await Promise.all(
+        videos
+          .filter(v => v.thumbnailPath)
+          .map(async (v) => {
+            try {
+              const url = await videosAPI.getThumbnailUrl(v.id);
+              if (url) urls[v.id] = url;
+            } catch {
+              // ignore failed thumbnail loads
+            }
+          })
+      );
+      setThumbnailUrls(urls);
+    }
+    if (videos.length > 0) {
+      loadThumbnails();
+    }
+  }, [videos]);
+
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedFile || !uploadTitle) return;
@@ -58,12 +84,17 @@ export default function VideosPage() {
       setUploading(true);
       setUploadProgress(null);
 
-      // Use smart upload which handles chunked uploads for large files
-      await videosAPI.smartUpload(
+      // Use Firebase Storage upload with progress tracking
+      await videosAPI.upload(
         selectedFile,
         uploadTitle,
         uploadMatchId || undefined,
-        (progress) => setUploadProgress(progress)
+        user?.id || '',
+        (progress: UploadProgress) => setUploadProgress({
+          progress: progress.progress,
+          message: progress.message,
+          phase: progress.phase,
+        })
       );
 
       setShowUploadModal(false);
@@ -78,8 +109,6 @@ export default function VideosPage() {
       setUploadProgress({
         phase: 'error',
         progress: 0,
-        chunksUploaded: 0,
-        totalChunks: 0,
         message: error instanceof Error ? error.message : 'Upload failed',
       });
     } finally {
@@ -94,7 +123,7 @@ export default function VideosPage() {
     return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
-  async function handleDelete(id: number) {
+  async function handleDelete(id: string) {
     if (!confirm('Delete this video and all its clips?')) return;
     try {
       await videosAPI.delete(id);
@@ -105,14 +134,14 @@ export default function VideosPage() {
     }
   }
 
-  function getMatchLabel(matchId: number | null): string {
+  function getMatchLabel(matchId: string | null): string {
     if (!matchId) return 'No match linked';
-    const match = matches.find(m => m.id === matchId);
+    const match = matches.find(m => String(m.id) === matchId);
     if (!match) return 'Unknown match';
     return `vs ${match.opponent} (${formatDate(match.date)})`;
   }
 
-  const canManage = isAdmin || isCoach || isPlayer;
+  const canManage = hasCapability('manageVideos');
 
   return (
     <Layout>
@@ -141,7 +170,7 @@ export default function VideosPage() {
           <label className="block text-sm font-medium text-blaze-text-secondary mb-2">Filter by Match</label>
           <select
             value={filterMatchId}
-            onChange={(e) => setFilterMatchId(e.target.value ? Number(e.target.value) : '')}
+            onChange={(e) => setFilterMatchId(e.target.value)}
             className="w-full max-w-md border border-blaze-border rounded-lg px-3 py-2"
           >
             <option value="">All Videos</option>
@@ -172,9 +201,9 @@ export default function VideosPage() {
               <div key={video.id} className="bg-white rounded-lg shadow overflow-hidden hover:shadow-lg transition-shadow">
                 <Link href={`/videos/${video.id}`}>
                   <div className="relative aspect-video bg-gray-900 cursor-pointer">
-                    {video.thumbnail_path ? (
+                    {video.thumbnailPath && thumbnailUrls[video.id] ? (
                       <img
-                        src={videosAPI.getThumbnailUrl(video.id)}
+                        src={thumbnailUrls[video.id]}
                         alt={video.title}
                         className="w-full h-full object-cover"
                       />
@@ -195,9 +224,9 @@ export default function VideosPage() {
                   <Link href={`/videos/${video.id}`}>
                     <h3 className="font-semibold text-blaze-text hover:text-green-600 cursor-pointer">{video.title}</h3>
                   </Link>
-                  <p className="text-sm text-blaze-text-muted mt-1">{getMatchLabel(video.match_id)}</p>
+                  <p className="text-sm text-blaze-text-muted mt-1">{getMatchLabel(video.matchId)}</p>
                   <div className="flex justify-between items-center mt-3">
-                    <span className="text-xs text-gray-400">{formatDate(video.created_at)}</span>
+                    <span className="text-xs text-gray-400">{formatDate(video.createdAt)}</span>
                     {canManage && (
                       <button
                         onClick={() => handleDelete(video.id)}
@@ -234,7 +263,7 @@ export default function VideosPage() {
                   <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Link to Match (optional)</label>
                   <select
                     value={uploadMatchId}
-                    onChange={(e) => setUploadMatchId(e.target.value ? Number(e.target.value) : '')}
+                    onChange={(e) => setUploadMatchId(e.target.value)}
                     className="w-full border border-blaze-border rounded-lg px-3 py-2"
                   >
                     <option value="">No match linked</option>
@@ -259,12 +288,9 @@ export default function VideosPage() {
                   {selectedFile && (
                     <p className="text-xs text-blaze-text-secondary mt-1">
                       {selectedFile.name} ({formatFileSize(selectedFile.size)})
-                      {selectedFile.size > 50 * 1024 * 1024 && (
-                        <span className="text-blue-600 ml-1">• Will use chunked upload</span>
-                      )}
                     </p>
                   )}
-                  <p className="text-xs text-blaze-text-muted mt-1">Supported: MP4, MOV, AVI, WebM (large files OK)</p>
+                  <p className="text-xs text-blaze-text-muted mt-1">Supported: MP4, MOV, AVI, WebM</p>
                 </div>
 
                 {/* Upload Progress */}
@@ -286,11 +312,6 @@ export default function VideosPage() {
                         style={{ width: `${uploadProgress.progress}%` }}
                       />
                     </div>
-                    {uploadProgress.totalChunks > 1 && uploadProgress.phase === 'uploading' && (
-                      <p className="text-xs text-blaze-text-muted text-center">
-                        Chunk {uploadProgress.chunksUploaded} of {uploadProgress.totalChunks}
-                      </p>
-                    )}
                   </div>
                 )}
 

@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Plus, Edit2, Trash2, Calendar } from 'lucide-react';
 import { matchesAPI, Match, MatchCreate } from '@/lib/api';
+import { usePermissions } from '@/contexts/PermissionsContext';
 
 const DEFAULT_TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
 
 export default function MatchesPage() {
+  const { hasCapability } = usePermissions();
+  const canManageMatches = hasCapability('manageMatches');
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -13,8 +16,8 @@ export default function MatchesPage() {
     date: new Date().toISOString().split('T')[0],
     opponent: '',
     team: DEFAULT_TEAMS[0],
-    home_score: 0,
-    away_score: 0,
+    homeScore: 0,
+    awayScore: 0,
     venue: '',
     notes: '',
   });
@@ -56,7 +59,7 @@ export default function MatchesPage() {
     }
   }
 
-  async function handleDelete(id: number) {
+  async function handleDelete(id: string) {
     if (!confirm('Are you sure you want to delete this match?')) return;
     try {
       await matchesAPI.delete(id);
@@ -72,8 +75,8 @@ export default function MatchesPage() {
       date: new Date().toISOString().split('T')[0],
       opponent: '',
       team: DEFAULT_TEAMS[0],
-      home_score: 0,
-      away_score: 0,
+      homeScore: 0,
+      awayScore: 0,
       venue: '',
       notes: '',
     });
@@ -85,8 +88,8 @@ export default function MatchesPage() {
       date: new Date(match.date).toISOString().split('T')[0],
       opponent: match.opponent,
       team: match.team || DEFAULT_TEAMS[0],
-      home_score: match.home_score,
-      away_score: match.away_score,
+      homeScore: match.homeScore,
+      awayScore: match.awayScore,
       venue: match.venue || '',
       notes: match.notes || '',
     });
@@ -100,9 +103,9 @@ export default function MatchesPage() {
   }
 
   function getResultBadge(match: Match) {
-    if (match.home_score > match.away_score) {
+    if (match.homeScore > match.awayScore) {
       return <span className="px-2 py-1 bg-blaze-green/20 text-blaze-green text-xs font-medium rounded">Win</span>;
-    } else if (match.home_score < match.away_score) {
+    } else if (match.homeScore < match.awayScore) {
       return <span className="px-2 py-1 bg-red-500/20 text-red-400 text-xs font-medium rounded">Loss</span>;
     }
     return <span className="px-2 py-1 bg-blaze-surface-light text-blaze-text-secondary text-xs font-medium rounded">Draw</span>;
@@ -120,13 +123,15 @@ export default function MatchesPage() {
     <div>
       <div className="flex justify-between items-center mb-8">
         <h1 className="text-3xl font-bold text-blaze-text">Matches</h1>
-        <button
-          onClick={openAddModal}
-          className="flex items-center px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light transition-colors"
-        >
-          <Plus className="w-5 h-5 mr-2" />
-          Add Match
-        </button>
+        {canManageMatches && (
+          <button
+            onClick={openAddModal}
+            className="flex items-center px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light transition-colors"
+          >
+            <Plus className="w-5 h-5 mr-2" />
+            Add Match
+          </button>
+        )}
       </div>
 
       {matches.length === 0 ? (
@@ -134,12 +139,14 @@ export default function MatchesPage() {
           <Calendar className="w-16 h-16 mx-auto text-gray-300 mb-4" />
           <h3 className="text-lg font-medium text-blaze-text mb-2">No matches yet</h3>
           <p className="text-blaze-text-secondary mb-4">Record your first match to start tracking</p>
-          <button
-            onClick={openAddModal}
-            className="px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light"
-          >
-            Add Match
-          </button>
+          {canManageMatches && (
+            <button
+              onClick={openAddModal}
+              className="px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light"
+            >
+              Add Match
+            </button>
+          )}
         </div>
       ) : (
         <div className="bg-blaze-surface rounded-xl shadow-sm overflow-hidden">
@@ -152,7 +159,7 @@ export default function MatchesPage() {
                 <th className="px-6 py-3 text-left text-xs font-medium text-blaze-text-secondary uppercase">Score</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-blaze-text-secondary uppercase">Result</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-blaze-text-secondary uppercase">Venue</th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-blaze-text-secondary uppercase">Actions</th>
+                {canManageMatches && <th className="px-6 py-3 text-right text-xs font-medium text-blaze-text-secondary uppercase">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-blaze-border">
@@ -168,7 +175,7 @@ export default function MatchesPage() {
                     {match.opponent}
                   </td>
                   <td className="px-6 py-4 text-sm font-bold text-blaze-text">
-                    {match.home_score} - {match.away_score}
+                    {match.homeScore} - {match.awayScore}
                   </td>
                   <td className="px-6 py-4">
                     {getResultBadge(match)}
@@ -176,20 +183,22 @@ export default function MatchesPage() {
                   <td className="px-6 py-4 text-sm text-blaze-text-secondary">
                     {match.venue || '-'}
                   </td>
-                  <td className="px-6 py-4 text-right">
-                    <button
-                      onClick={() => openEditModal(match)}
-                      className="p-2 text-blaze-text-muted hover:text-blue-600 transition-colors"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(match.id)}
-                      className="p-2 text-blaze-text-muted hover:text-red-600 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </td>
+                  {canManageMatches && (
+                    <td className="px-6 py-4 text-right">
+                      <button
+                        onClick={() => openEditModal(match)}
+                        className="p-2 text-blaze-text-muted hover:text-blue-600 transition-colors"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(match.id)}
+                        className="p-2 text-blaze-text-muted hover:text-red-600 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -252,8 +261,8 @@ export default function MatchesPage() {
                     <input
                       type="number"
                       min="0"
-                      value={formData.home_score}
-                      onChange={(e) => setFormData({ ...formData, home_score: Number(e.target.value) })}
+                      value={formData.homeScore}
+                      onChange={(e) => setFormData({ ...formData, homeScore: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                     />
                   </div>
@@ -264,8 +273,8 @@ export default function MatchesPage() {
                     <input
                       type="number"
                       min="0"
-                      value={formData.away_score}
-                      onChange={(e) => setFormData({ ...formData, away_score: Number(e.target.value) })}
+                      value={formData.awayScore}
+                      onChange={(e) => setFormData({ ...formData, awayScore: Number(e.target.value) })}
                       className="w-full px-3 py-2 border border-blaze-border rounded-lg focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                     />
                   </div>

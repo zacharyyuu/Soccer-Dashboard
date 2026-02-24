@@ -1,0 +1,64 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApproved() {
+      return isSignedIn() && getUserDoc().status == 'approved';
+    }
+
+    function isCoachOrAdmin() {
+      return isApproved() && getUserDoc().role in ['admin', 'coach'];
+    }
+
+    // Match videos — up to 5GB, coaches/admins only
+    match /videos/{matchId}/{videoId}/{filename} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin()
+        && request.resource.size < 5 * 1024 * 1024 * 1024;
+    }
+
+    // Video clips
+    match /clips/{clipId}/{filename} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin()
+        && request.resource.size < 1 * 1024 * 1024 * 1024;
+    }
+
+    // Highlights
+    match /highlights/{highlightId}/{filename} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin()
+        && request.resource.size < 2 * 1024 * 1024 * 1024;
+    }
+
+    // Player photos — up to 5MB, images only
+    match /players/{playerId}/{filename} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Thumbnails — up to 1MB
+    match /thumbnails/{type}/{id}/{filename} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin()
+        && request.resource.size < 1 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Exports
+    match /exports/{type}/{matchId}/{filename} {
+      allow read: if isApproved();
+      allow write: if isCoachOrAdmin();
+    }
+  }
+}
