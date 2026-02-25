@@ -200,7 +200,10 @@ export default function TeamStatsPage() {
   const ourGoals = selectedMatches.reduce((sum, m) => sum + m.homeScore, 0);
   const oppGoals = selectedMatches.reduce((sum, m) => sum + m.awayScore, 0);
 
-  // Possession estimate from pass volume
+  // Check if opponent data exists (manual tagging only captures our team)
+  const hasOpponentData = oppStats.length > 0;
+
+  // Possession estimate from pass volume (only meaningful with opponent data)
   const totalPasses = ours.passesAttempted + theirs.passesAttempted;
   const ourPossession = totalPasses > 0 ? Math.round((ours.passesAttempted / totalPasses) * 100) : 50;
   const oppPossession = 100 - ourPossession;
@@ -208,13 +211,13 @@ export default function TeamStatsPage() {
   const ourShotsOffTarget = ours.shots - ours.shotsOnTarget;
   const oppShotsOffTarget = theirs.shots - theirs.shotsOnTarget;
 
-  const metrics = [
+  const metrics: { label: string; ours: string | number; theirs: string | number }[] = [
     { label: 'Goals', ours: ourGoals, theirs: oppGoals },
-    { label: 'Possession %', ours: `${ourPossession}%`, theirs: `${oppPossession}%` },
+    { label: 'Possession %', ours: hasOpponentData ? `${ourPossession}%` : '-', theirs: hasOpponentData ? `${oppPossession}%` : '-' },
     { label: 'Total Shots', ours: ours.shots, theirs: theirs.shots },
     { label: 'Shots on Target', ours: ours.shotsOnTarget, theirs: theirs.shotsOnTarget },
     { label: 'Shots off Target', ours: ourShotsOffTarget, theirs: oppShotsOffTarget },
-    { label: 'Total Passes', ours: ours.passesAttempted, theirs: theirs.passesAttempted },
+    { label: 'Total Passes', ours: ours.passesAttempted, theirs: hasOpponentData ? theirs.passesAttempted : '-' },
     { label: 'Fouls', ours: ours.fouls, theirs: theirs.fouls },
   ];
 

@@ -1,7 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useRouter } from 'next/router';
-import Link from 'next/link';
-import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, Edit3, AlertTriangle, FileText, Loader2, Database, BarChart3, Plus, ChevronDown, ChevronUp, Star, Eye } from 'lucide-react';
+import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, AlertTriangle, FileText, Loader2, Database, BarChart3, Plus, ChevronDown, ChevronUp, Star, Eye } from 'lucide-react';
 import { matchesAPI, chatAPI, videosAPI, clipsAPI, highlightsAPI, unifiedEventsAPI, pipelineAPI, videoProcessingAPI, statsAPI, playersAPI, Match, MatchCreate, UnifiedEvent, UnifiedEventCreate, Conversation, ParticipantInfo, MatchVideo, VideoClip, Highlight, ImportResult, SourceFormat, isProgressiveAction, Player, PlayerStatsCreate, UploadProgress } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -53,7 +52,6 @@ export default function EventsPage() {
   const [events, setEvents] = useState<Event[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
   const [filters, setFilters] = useState({ team: '', player: '', eventTypes: [] as string[], matchId: '' });
   const [showEventTypeDropdown, setShowEventTypeDropdown] = useState(false);
   const [players, setPlayers] = useState<string[]>([]);
@@ -98,7 +96,6 @@ export default function EventsPage() {
   const [createdClipIds, setCreatedClipIds] = useState<string[]>([]);
   const [createdClipVideoId, setCreatedClipVideoId] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const taggerFileInputRef = useRef<HTMLInputElement>(null);
   const [taggerImporting, setTaggerImporting] = useState(false);
   const [generatingStats, setGeneratingStats] = useState(false);
@@ -200,25 +197,6 @@ export default function EventsPage() {
     }));
   }
 
-  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setUploading(true);
-    try {
-      const matchId = filters.matchId || undefined;
-      const result = await pipelineAPI.importPipelineData(file, 'unified', matchId ? Number(matchId) : undefined);
-      alert(`Imported ${result.imported} events`);
-      fetchData();
-    } catch (error) {
-      console.error('Failed to upload:', error);
-      alert('Failed to upload CSV');
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  }
-
   async function handleTaggerCSVImport(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -230,6 +208,52 @@ export default function EventsPage() {
       if (lines.length < 2) { alert('CSV file is empty'); return; }
 
       const headers = lines[0].split(',').map(h => h.trim());
+
+      // Pre-scan for # match_info and # player_minutes sections
+      let matchInfoData: { homeTeam: string; awayTeam: string; date: string } | null = null;
+      const minutesData = new Map<string, number>();
+
+      let currentSection: string | null = null;
+      let sectionHeaders: string[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line === '# match_info') {
+          currentSection = 'match_info';
+          sectionHeaders = [];
+          continue;
+        }
+        if (line === '# player_minutes') {
+          currentSection = 'player_minutes';
+          sectionHeaders = [];
+          continue;
+        }
+        if (line === '' || line.startsWith('#')) {
+          if (line.startsWith('#')) { currentSection = null; sectionHeaders = []; }
+          continue;
+        }
+        if (currentSection && sectionHeaders.length === 0) {
+          sectionHeaders = line.split(',').map(h => h.trim());
+          continue;
+        }
+        if (currentSection === 'match_info' && sectionHeaders.length > 0) {
+          const vals = line.split(',').map(v => v.trim());
+          const row: Record<string, string> = {};
+          sectionHeaders.forEach((h, idx) => { row[h] = vals[idx] || ''; });
+          matchInfoData = {
+            homeTeam: row['home_team'] || '',
+            awayTeam: row['away_team'] || '',
+            date: row['date'] || '',
+          };
+        }
+        if (currentSection === 'player_minutes' && sectionHeaders.length > 0) {
+          const vals = line.split(',').map(v => v.trim());
+          const row: Record<string, string> = {};
+          sectionHeaders.forEach((h, idx) => { row[h] = vals[idx] || ''; });
+          const name = row['player_name'] || '';
+          const mins = parseInt(row['minutes_played']) || 0;
+          if (name) minutesData.set(name, mins);
+        }
+      }
 
       // Auto-detect match_id from CSV (tagger includes it per row)
       const matchIdColIdx = headers.indexOf('match_id');
@@ -244,14 +268,18 @@ export default function EventsPage() {
       if (matchId && matchIdColIdx >= 0) {
         const exists = await matchesAPI.exists(matchId);
         if (!exists) {
-          // Extract team/opponent info from CSV rows if available
-          const firstRow = lines[1].split(',').map(v => v.trim());
-          const teamIdx = headers.indexOf('team');
-          const team = teamIdx >= 0 ? firstRow[teamIdx] : '';
+          // Use match_info section data if available, fall back to first row team column
+          const team = matchInfoData?.homeTeam || (() => {
+            const firstRow = lines[1].split(',').map(v => v.trim());
+            const teamIdx = headers.indexOf('team');
+            return teamIdx >= 0 ? firstRow[teamIdx] : '';
+          })();
+          const opponent = matchInfoData?.awayTeam || 'Unknown Opponent';
+          const date = matchInfoData?.date || new Date().toISOString().split('T')[0];
           await matchesAPI.createWithId(matchId, {
-            opponent: 'Unknown Opponent',
-            team: team,
-            date: new Date().toISOString().split('T')[0],
+            opponent,
+            team,
+            date,
           });
           // Refresh matches list
           const updatedMatches = await matchesAPI.getAll();
@@ -295,7 +323,11 @@ export default function EventsPage() {
 
       const events: UnifiedEventCreate[] = [];
       for (let i = 1; i < lines.length; i++) {
-        const values = lines[i].split(',').map(v => v.trim());
+        const line = lines[i].trim();
+        // Stop at section markers (# player_minutes, # match_info, etc.)
+        if (line === '' || line.startsWith('#')) break;
+
+        const values = line.split(',').map(v => v.trim());
         const row: Record<string, string> = {};
         headers.forEach((h, idx) => { row[h] = values[idx] || ''; });
 
@@ -334,15 +366,28 @@ export default function EventsPage() {
 
       if (events.length === 0) { alert('No valid events found in CSV'); return; }
 
+      // Check for existing events to prevent duplicates
+      if (matchId) {
+        const existing = await unifiedEventsAPI.getAllFlat({ matchId });
+        if (existing.length > 0) {
+          const replace = confirm(
+            `This match already has ${existing.length} events. Importing will add ${events.length} more.\n\nClick OK to replace existing events first, or Cancel to append (may cause duplicates).`
+          );
+          if (replace) {
+            await unifiedEventsAPI.deleteByMatch(matchId);
+          }
+        }
+      }
+
       const result = await unifiedEventsAPI.createBulk(events);
       fetchData();
 
       if (matchId && result.created > 0) {
         const generateNow = confirm(
-          `Imported ${result.created} events from tagger CSV.${result.errors.length > 0 ? ` ${result.errors.length} batch errors.` : ''}\n\nGenerate player stats for Team Stats and Personal Stats pages?`
+          `Imported ${result.created} events from tagger CSV.${result.errors.length > 0 ? ` ${result.errors.length} batch errors.` : ''}${minutesData.size > 0 ? ` (${minutesData.size} players with minutes data)` : ''}\n\nGenerate player stats for Team Stats and Personal Stats pages?`
         );
         if (generateNow) {
-          await generateStatsFromEvents(matchId);
+          await generateStatsFromEvents(matchId, minutesData.size > 0 ? minutesData : undefined);
         }
       } else {
         alert(`Imported ${result.created} events from tagger CSV.${result.errors.length > 0 ? ` ${result.errors.length} batch errors.` : ''}${!matchId ? '\n\nTip: Select a match in filters first, then use "Generate Stats" to create player stats.' : ''}`);
@@ -356,7 +401,7 @@ export default function EventsPage() {
     }
   }
 
-  async function generateStatsFromEvents(matchId: string) {
+  async function generateStatsFromEvents(matchId: string, minutesData?: Map<string, number>) {
     setGeneratingStats(true);
     try {
       // 1. Fetch all events for this match
@@ -436,6 +481,7 @@ export default function EventsPage() {
             playerId: player.id,
             matchId,
             half: period,
+            minutesPlayed: period === null && minutesData ? (minutesData.get(playerName) || 0) : 0,
             goals: goals.length,
             assists: passes.filter((e: UnifiedEvent) => e.subType != null && ASSIST_SUBTYPES.includes(e.subType)).length,
             shots: shots.length + goals.length,
@@ -510,8 +556,28 @@ export default function EventsPage() {
     }
   }
 
-  async function handleDeleteAll() {
-    alert('Use the Admin page to manage unified event data.');
+  async function handleDeleteEvents() {
+    if (filters.matchId) {
+      const match = matches.find(m => m.id === filters.matchId);
+      const label = match ? `vs ${match.opponent}` : filters.matchId;
+      if (!confirm(`Delete all ${events.length} events for match "${label}"?\n\nThis cannot be undone.`)) return;
+      try {
+        const result = await unifiedEventsAPI.deleteByMatch(filters.matchId);
+        alert(`Deleted ${result.deleted} events.`);
+        fetchData();
+      } catch (error) {
+        alert('Failed to delete events: ' + (error as Error).message);
+      }
+    } else {
+      if (!confirm(`Delete ALL ${events.length} events across all matches?\n\nThis cannot be undone.`)) return;
+      try {
+        const result = await unifiedEventsAPI.deleteAll();
+        alert(`Deleted ${result.deleted} events.`);
+        fetchData();
+      } catch (error) {
+        alert('Failed to delete events: ' + (error as Error).message);
+      }
+    }
   }
 
   function formatTime(mins: number, secs: number) {
@@ -851,13 +917,6 @@ export default function EventsPage() {
         </div>
         <div className="flex space-x-3">
           <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv"
-            onChange={handleFileUpload}
-            className="hidden"
-          />
-          <input
             ref={taggerFileInputRef}
             type="file"
             accept=".csv"
@@ -899,38 +958,17 @@ export default function EventsPage() {
               {generatingStats ? 'Generating...' : 'Generate Stats'}
             </button>
           )}
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="flex items-center px-4 py-2 bg-blaze-blue text-white rounded-lg hover:bg-blaze-blue-light disabled:bg-gray-400"
-          >
-            <Upload className="w-5 h-5 mr-2" />
-            {uploading ? 'Uploading...' : 'Import CSV'}
-          </button>
           {events.length > 0 && !selectionMode && (
             <button
-              onClick={handleDeleteAll}
+              onClick={handleDeleteEvents}
               className="flex items-center px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700"
             >
               <Trash2 className="w-5 h-5 mr-2" />
-              Clear All
+              {filters.matchId ? 'Clear Match Events' : 'Clear All Events'}
             </button>
           )}
         </div>
       </div>
-
-      {/* Soccer Tagger Banner */}
-      <Link
-        href="/events/manual-tagging"
-        className="flex items-center gap-3 bg-blaze-blue/10 border border-blaze-blue/30 rounded-xl p-4 mb-6 hover:bg-blaze-blue/20 transition-colors"
-      >
-        <Edit3 className="w-5 h-5 text-blaze-blue flex-shrink-0" />
-        <div className="flex-1">
-          <p className="font-medium text-blaze-text">Soccer Tagger</p>
-          <p className="text-sm text-blaze-text-secondary">Tag events on an interactive pitch, export CSV, then import here</p>
-        </div>
-        <span className="text-blaze-blue text-sm font-medium">Open Tagger &rarr;</span>
-      </Link>
 
       {/* Filters */}
       <div className="bg-blaze-surface rounded-xl shadow-sm p-4 mb-6">
