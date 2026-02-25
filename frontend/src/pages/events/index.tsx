@@ -49,7 +49,7 @@ function fromUnified(e: UnifiedEvent): Event {
 export default function EventsPage() {
   const router = useRouter();
   const { user, authMode, isLoading, isAuthenticated } = useAuth();
-  const [events, setEvents] = useState<Event[]>([]);
+  const [allEvents, setAllEvents] = useState<Event[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({ team: '', player: '', eventTypes: [] as string[], matchId: '' });
@@ -107,10 +107,6 @@ export default function EventsPage() {
     if (!isLoading && isAuthenticated) fetchData();
   }, [isLoading, isAuthenticated]);
 
-  useEffect(() => {
-    if (!isLoading && isAuthenticated) fetchEvents();
-  }, [filters, isLoading, isAuthenticated]);
-
   // Auto-detect match video when matchId or videos change
   useEffect(() => {
     if (filters.matchId && videos.length > 0) {
@@ -151,7 +147,7 @@ export default function EventsPage() {
       ]);
 
       const converted = rawEvents.map(fromUnified);
-      setEvents(converted);
+      setAllEvents(converted);
 
       // Extract unique players and event types from the data
       const playerSet = new Set(converted.map(e => e.player).filter(p => p !== 'Unknown'));
@@ -167,26 +163,14 @@ export default function EventsPage() {
     }
   }
 
-  async function fetchEvents() {
-    try {
-      const apiFilters: { team?: string; playerName?: string; matchId?: string } = {};
-      if (filters.team) apiFilters.team = filters.team;
-      if (filters.player) apiFilters.playerName = filters.player;
-      if (filters.matchId) apiFilters.matchId = filters.matchId;
-
-      const rawEvents = await unifiedEventsAPI.getAllFlat(apiFilters);
-      let converted = rawEvents.map(fromUnified);
-
-      // Filter by event types client-side if any are selected
-      if (filters.eventTypes.length > 0) {
-        converted = converted.filter(e => filters.eventTypes.includes(e.eventType));
-      }
-
-      setEvents(converted);
-    } catch (error) {
-      console.error('Failed to fetch events:', error);
-    }
-  }
+  // Client-side filtering — avoids Firestore composite index requirements
+  const events = allEvents.filter(e => {
+    if (filters.matchId && e.matchId !== filters.matchId) return false;
+    if (filters.team && e.team !== filters.team) return false;
+    if (filters.player && e.player !== filters.player) return false;
+    if (filters.eventTypes.length > 0 && !filters.eventTypes.includes(e.eventType)) return false;
+    return true;
+  });
 
   function toggleEventType(eventType: string) {
     setFilters(prev => ({
@@ -285,9 +269,22 @@ export default function EventsPage() {
           const updatedMatches = await matchesAPI.getAll();
           setMatches(updatedMatches);
           setFilters(prev => ({ ...prev, matchId }));
-        } else if (!filters.matchId) {
-          // Match exists but wasn't selected — auto-select it
-          setFilters(prev => ({ ...prev, matchId }));
+        } else {
+          // Match exists — update with CSV match_info if available
+          if (matchInfoData) {
+            const updates: Record<string, string> = {};
+            if (matchInfoData.homeTeam) updates.team = matchInfoData.homeTeam;
+            if (matchInfoData.awayTeam) updates.opponent = matchInfoData.awayTeam;
+            if (matchInfoData.date) updates.date = matchInfoData.date;
+            if (Object.keys(updates).length > 0) {
+              await matchesAPI.update(matchId, updates);
+              const updatedMatches = await matchesAPI.getAll();
+              setMatches(updatedMatches);
+            }
+          }
+          if (!filters.matchId) {
+            setFilters(prev => ({ ...prev, matchId }));
+          }
         }
       }
 
@@ -422,6 +419,34 @@ export default function EventsPage() {
 
       const result = await unifiedEventsAPI.createBulk(events);
       fetchData();
+
+      // Auto-update match scores from Goal events after import
+      if (matchId && result.created > 0) {
+        const importedGoals = events.filter(e => e.eventType === 'Goal');
+        if (importedGoals.length > 0) {
+          const match = matches.find(m => m.id === matchId);
+          if (match) {
+            // Fetch all events (including previously imported) for accurate count
+            const allMatchEvents = await unifiedEventsAPI.getAllFlat({ matchId });
+            const allGoals = allMatchEvents.filter(e => e.eventType === 'Goal');
+            // Most common team = ours
+            const teamCounts = new Map<string, number>();
+            allMatchEvents.forEach(e => {
+              if (e.team) teamCounts.set(e.team, (teamCounts.get(e.team) || 0) + 1);
+            });
+            let ourTeamName = match.team;
+            let maxCount = 0;
+            teamCounts.forEach((count, team) => {
+              if (count > maxCount) { maxCount = count; ourTeamName = team; }
+            });
+            const homeGoals = allGoals.filter(e => e.team === ourTeamName || !e.team).length;
+            const awayGoals = allGoals.filter(e => e.team && e.team !== ourTeamName).length;
+            await matchesAPI.update(matchId, { homeScore: homeGoals, awayScore: awayGoals });
+            const updatedMatches = await matchesAPI.getAll();
+            setMatches(updatedMatches);
+          }
+        }
+      }
 
       if (matchId && result.created > 0) {
         const generateNow = confirm(
@@ -561,6 +586,16 @@ export default function EventsPage() {
           });
           created++;
         }
+      }
+
+      // Update match scores from Goal events
+      if (match) {
+        const goalEvents = allEvents.filter(e => e.eventType === 'Goal');
+        const homeGoals = goalEvents.filter(e => e.team !== matchOpponent).length;
+        const awayGoals = goalEvents.filter(e => e.team === matchOpponent).length;
+        await matchesAPI.update(matchId, { homeScore: homeGoals, awayScore: awayGoals });
+        const updatedMatches = await matchesAPI.getAll();
+        setMatches(updatedMatches);
       }
 
       const msg = [`Generated ${created} stat records for ${playerEventsMap.size} players.`];
