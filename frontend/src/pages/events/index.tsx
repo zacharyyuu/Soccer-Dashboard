@@ -478,13 +478,24 @@ export default function EventsPage() {
       const newPlayers: string[] = [];
       const entries = Array.from(playerEventsMap.entries());
 
+      // Look up match to classify player teams (our team vs opponent)
+      const match = matches.find(m => m.id === matchId);
+      const matchTeam = match?.team || '';
+      const matchOpponent = match?.opponent || '';
+
       for (const [playerName, pEvents] of entries) {
         // Find or create player
         let player = playerNameMap.get(playerName.toLowerCase().trim());
         if (!player) {
-          player = await playersAPI.create({ name: playerName });
+          // Infer team from events: if event team differs from match team, it's an opponent player
+          const eventTeam = pEvents[0]?.team || '';
+          const isOpponent = eventTeam && matchTeam && eventTeam !== matchTeam;
+          player = await playersAPI.create({
+            name: playerName,
+            team: isOpponent ? eventTeam : (matchTeam || undefined),
+          });
           playerNameMap.set(playerName.toLowerCase().trim(), player);
-          newPlayers.push(playerName);
+          newPlayers.push(playerName + (isOpponent ? ` (${eventTeam})` : ''));
         }
 
         // Generate stats for full match (half: null) and each half
