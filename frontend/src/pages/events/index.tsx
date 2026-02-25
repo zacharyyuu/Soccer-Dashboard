@@ -313,13 +313,16 @@ export default function EventsPage() {
         RC: { eventType: 'Red Card', mapOutcome: (o) => ({ outcome: null, subType: o || null }) },
         SUB: { eventType: 'Substitution', mapOutcome: (o) => ({ outcome: null, subType: o || null }) },
         SET: { eventType: 'Free Kick', mapOutcome: (o) => {
-          const isSuccess = o?.includes('Success');
+          const isSuccess = o?.includes('✓') || o?.includes('Success');
           const outcome = isSuccess ? 'Success' : 'Failure';
           if (o?.startsWith('Throw In')) return { outcome, subType: null, eventType: 'Throw In' };
           if (o?.startsWith('Corner')) return { outcome, subType: null, eventType: 'Corner' };
           return { outcome, subType: null, eventType: 'Free Kick' };
         }},
       };
+
+      // Detect CSV format: unified/pipeline schema (event_type) vs legacy tagger (type)
+      const isUnifiedFormat = headers.includes('event_type');
 
       const events: UnifiedEventCreate[] = [];
       for (let i = 1; i < lines.length; i++) {
@@ -331,37 +334,75 @@ export default function EventsPage() {
         const row: Record<string, string> = {};
         headers.forEach((h, idx) => { row[h] = values[idx] || ''; });
 
-        const taggerType = row['type'] || '';
-        const taggerOutcome = row['outcome'] || '';
-        const mapping = TYPE_MAP[taggerType];
-        if (!mapping) continue;
+        if (isUnifiedFormat) {
+          // Unified/pipeline schema format (aligned tagger or CV pipeline CSV)
+          const eventType = row['event_type'] || '';
+          if (!eventType) continue;
 
-        const mapped = mapping.mapOutcome(taggerOutcome);
-        const finalEventType = mapped.eventType || mapping.eventType;
-        const x = parseFloat(row['start_x']) || 0;
-        const y = parseFloat(row['start_y']) || 0;
-        const endX = parseFloat(row['end_x']) || null;
-        const endY = parseFloat(row['end_y']) || null;
-        const minute = parseInt(row['minute']) || 0;
-        const second = parseInt(row['second']) || 0;
+          const x = parseFloat(row['x']) || 0;
+          const y = parseFloat(row['y']) || 0;
+          const endXRaw = row['end_x']?.trim();
+          const endYRaw = row['end_y']?.trim();
+          const endX = endXRaw ? parseFloat(endXRaw) : null;
+          const endY = endYRaw ? parseFloat(endYRaw) : null;
+          const xgRaw = row['xg']?.trim();
+          const confRaw = row['confidence']?.trim();
 
-        events.push({
-          matchId: matchId,
-          timestamp: minute * 60 + second,
-          period: parseInt(row['half']) || 1,
-          team: row['team'] || '',
-          eventType: finalEventType as any,
-          x,
-          y,
-          source: 'manual',
-          playerName: row['player_name'] || null,
-          endX,
-          endY,
-          outcome: (mapped.outcome as any) || null,
-          subType: mapped.subType || null,
-          isProgressive: endX != null && endY != null ? isProgressiveAction(x, y, endX, endY) : false,
-          confidence: 1.0,
-        });
+          events.push({
+            matchId: matchId,
+            timestamp: parseFloat(row['timestamp']) || 0,
+            period: parseInt(row['period']) || 1,
+            team: row['team'] || '',
+            eventType: eventType as any,
+            x,
+            y,
+            source: (row['source'] as any) || 'manual',
+            playerName: row['player_name'] || null,
+            playerId: row['player_id'] || null,
+            endX: endX != null && !isNaN(endX) ? endX : null,
+            endY: endY != null && !isNaN(endY) ? endY : null,
+            outcome: (row['outcome'] as any) || null,
+            bodyPart: (row['body_part'] as any) || null,
+            subType: row['sub_type'] || null,
+            xg: xgRaw ? parseFloat(xgRaw) : null,
+            isProgressive: row['is_progressive'] === 'true' ||
+              (endX != null && endY != null && !isNaN(endX) && !isNaN(endY) ? isProgressiveAction(x, y, endX, endY) : false),
+            confidence: confRaw ? parseFloat(confRaw) : null,
+          });
+        } else {
+          // Legacy tagger format with TYPE_MAP
+          const taggerType = row['type'] || '';
+          const taggerOutcome = row['outcome'] || '';
+          const mapping = TYPE_MAP[taggerType];
+          if (!mapping) continue;
+
+          const mapped = mapping.mapOutcome(taggerOutcome);
+          const finalEventType = mapped.eventType || mapping.eventType;
+          const x = parseFloat(row['start_x']) || 0;
+          const y = parseFloat(row['start_y']) || 0;
+          const endX = parseFloat(row['end_x']) || null;
+          const endY = parseFloat(row['end_y']) || null;
+          const minute = parseInt(row['minute']) || 0;
+          const second = parseInt(row['second']) || 0;
+
+          events.push({
+            matchId: matchId,
+            timestamp: minute * 60 + second,
+            period: parseInt(row['half']) || 1,
+            team: row['team'] || '',
+            eventType: finalEventType as any,
+            x,
+            y,
+            source: 'manual',
+            playerName: row['player_name'] || null,
+            endX,
+            endY,
+            outcome: (mapped.outcome as any) || null,
+            subType: mapped.subType || null,
+            isProgressive: endX != null && endY != null ? isProgressiveAction(x, y, endX, endY) : false,
+            confidence: 1.0,
+          });
+        }
       }
 
       if (events.length === 0) { alert('No valid events found in CSV'); return; }

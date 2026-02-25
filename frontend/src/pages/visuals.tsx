@@ -43,6 +43,32 @@ function toCanvas(x: number, y: number, canvasWidth: number, canvasHeight: numbe
 }
 
 /**
+ * Convert StatsBomb coordinates to vertical canvas pixels
+ * Attack = top, Defense = bottom. StatsBomb Y maps to canvas X.
+ */
+function toCanvasVertical(x: number, y: number, canvasWidth: number, canvasHeight: number) {
+  const pitchWidth = canvasWidth - FIELD.PADDING * 2;
+  const pitchHeight = canvasHeight - FIELD.PADDING * 2;
+  return {
+    x: (y / FIELD.HEIGHT) * pitchWidth + FIELD.PADDING,
+    y: ((FIELD.WIDTH - x) / FIELD.WIDTH) * pitchHeight + FIELD.PADDING,
+  };
+}
+
+type CoordMapper = (x: number, y: number, w: number, h: number) => { x: number; y: number };
+
+interface DrawOptions {
+  coordMapper?: CoordMapper;
+  fieldDrawer?: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  periodFilter?: number;
+}
+
+function getEventsByPeriod(events: UnifiedEvent[], period?: number) {
+  if (period == null) return events;
+  return events.filter(e => e.period === period);
+}
+
+/**
  * Convert legacy 0-100 coordinates to StatsBomb 120x80
  */
 function legacyToStatsBomb(x: number, y: number) {
@@ -57,7 +83,8 @@ export default function VisualsPage() {
   const passingCanvasRef = useRef<HTMLCanvasElement>(null);
   const distributionCanvasRef = useRef<HTMLCanvasElement>(null);
   const progressiveCanvasRef = useRef<HTMLCanvasElement>(null);
-  const detailCanvasRef = useRef<HTMLCanvasElement>(null);
+  const detailCanvas1stHalfRef = useRef<HTMLCanvasElement>(null);
+  const detailCanvas2ndHalfRef = useRef<HTMLCanvasElement>(null);
 
   const [activeVisual, setActiveVisual] = useState<VisualType>('overview');
   const [positions, setPositions] = useState<Position[]>([]);
@@ -86,6 +113,18 @@ export default function VisualsPage() {
   }, []);
 
   const canSelectPlayer = hasCapability('selectAnyPlayer');
+
+  // Resolve the current player's name for locking visuals to own data
+  const ownPlayerName = (!canSelectPlayer && user?.playerId)
+    ? players.find(p => p.id === user.playerId)?.name || ''
+    : '';
+
+  // Lock player filter to own player when user cannot select others
+  useEffect(() => {
+    if (!canSelectPlayer && ownPlayerName) {
+      setSelectedPlayer(ownPlayerName);
+    }
+  }, [canSelectPlayer, ownPlayerName]);
 
   // Get unique teams and players from unified events
   const availableTeams = Array.from(new Set(unifiedEvents.map(e => e.team)));
@@ -277,16 +316,129 @@ export default function VisualsPage() {
     ctx.lineWidth = 2;
   }, []);
 
-  const drawHeatMap = useCallback((canvas: HTMLCanvasElement | null) => {
+  const drawFieldVertical = useCallback((ctx: CanvasRenderingContext2D, width: number, height: number) => {
+    const pitchWidth = width - FIELD.PADDING * 2;
+    const pitchHeight = height - FIELD.PADDING * 2;
+    const pitchX = FIELD.PADDING;
+    const pitchY = FIELD.PADDING;
+
+    // Draw grass background
+    const grassGradient = ctx.createLinearGradient(0, 0, width, 0);
+    grassGradient.addColorStop(0, '#3d8c40');
+    grassGradient.addColorStop(0.5, '#4a9f4d');
+    grassGradient.addColorStop(1, '#3d8c40');
+    ctx.fillStyle = grassGradient;
+    ctx.fillRect(0, 0, width, height);
+
+    // Grass stripes (horizontal rows)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+    const stripeHeight = pitchHeight / 10;
+    for (let i = 0; i < 10; i += 2) {
+      ctx.fillRect(pitchX, pitchY + i * stripeHeight, pitchWidth, stripeHeight);
+    }
+
+    // Line settings
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Pitch outline
+    ctx.strokeRect(pitchX, pitchY, pitchWidth, pitchHeight);
+
+    // Halfway line (horizontal)
+    ctx.beginPath();
+    ctx.moveTo(pitchX, height / 2);
+    ctx.lineTo(pitchX + pitchWidth, height / 2);
+    ctx.stroke();
+
+    // Center circle (9.15m radius)
+    const centerCircleRadius = (9.15 / 68) * pitchWidth;
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, centerCircleRadius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Center spot
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, 4, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.fill();
+
+    // Penalty areas (top = attacking, bottom = defending)
+    const penaltyAreaDepth = (16.5 / 105) * pitchHeight;
+    const penaltyAreaWidth = (40.3 / 68) * pitchWidth;
+
+    // Top penalty area (attacking goal)
+    ctx.strokeRect((width - penaltyAreaWidth) / 2, pitchY, penaltyAreaWidth, penaltyAreaDepth);
+    // Bottom penalty area (defending goal)
+    ctx.strokeRect((width - penaltyAreaWidth) / 2, pitchY + pitchHeight - penaltyAreaDepth, penaltyAreaWidth, penaltyAreaDepth);
+
+    // Goal areas
+    const goalAreaDepth = (5.5 / 105) * pitchHeight;
+    const goalAreaWidth = (18.3 / 68) * pitchWidth;
+
+    ctx.strokeRect((width - goalAreaWidth) / 2, pitchY, goalAreaWidth, goalAreaDepth);
+    ctx.strokeRect((width - goalAreaWidth) / 2, pitchY + pitchHeight - goalAreaDepth, goalAreaWidth, goalAreaDepth);
+
+    // Penalty spots
+    const penaltySpotDistance = (11 / 105) * pitchHeight;
+    ctx.beginPath();
+    ctx.arc(width / 2, pitchY + penaltySpotDistance, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(width / 2, pitchY + pitchHeight - penaltySpotDistance, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Penalty arcs
+    const penaltyArcRadius = centerCircleRadius;
+    const distFromSpotToPenaltyEdge = penaltyAreaDepth - penaltySpotDistance;
+
+    if (penaltyArcRadius > distFromSpotToPenaltyEdge) {
+      const arcAngle = Math.acos(distFromSpotToPenaltyEdge / penaltyArcRadius);
+      // Top penalty arc (faces downward from attacking goal)
+      ctx.beginPath();
+      ctx.arc(width / 2, pitchY + penaltySpotDistance, penaltyArcRadius, Math.PI / 2 - arcAngle, Math.PI / 2 + arcAngle);
+      ctx.stroke();
+      // Bottom penalty arc (faces upward from defending goal)
+      ctx.beginPath();
+      ctx.arc(width / 2, pitchY + pitchHeight - penaltySpotDistance, penaltyArcRadius, -Math.PI / 2 - arcAngle, -Math.PI / 2 + arcAngle);
+      ctx.stroke();
+    }
+
+    // Corner arcs
+    const cornerRadius = (1 / 105) * pitchHeight;
+    ctx.beginPath(); ctx.arc(pitchX, pitchY, cornerRadius, 0, Math.PI / 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(pitchX + pitchWidth, pitchY, cornerRadius, Math.PI / 2, Math.PI); ctx.stroke();
+    ctx.beginPath(); ctx.arc(pitchX, pitchY + pitchHeight, cornerRadius, -Math.PI / 2, 0); ctx.stroke();
+    ctx.beginPath(); ctx.arc(pitchX + pitchWidth, pitchY + pitchHeight, cornerRadius, Math.PI, 3 * Math.PI / 2); ctx.stroke();
+
+    // Goals (at top and bottom edges)
+    const goalWidth = (7.32 / 68) * pitchWidth;
+    const goalDepth = pitchHeight * 0.02;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.lineWidth = 3;
+    // Top goal (attacking)
+    ctx.fillRect((width - goalWidth) / 2, pitchY - goalDepth, goalWidth, goalDepth);
+    ctx.strokeRect((width - goalWidth) / 2, pitchY - goalDepth, goalWidth, goalDepth);
+    // Bottom goal (defending)
+    ctx.fillRect((width - goalWidth) / 2, pitchY + pitchHeight, goalWidth, goalDepth);
+    ctx.strokeRect((width - goalWidth) / 2, pitchY + pitchHeight, goalWidth, goalDepth);
+    ctx.lineWidth = 2;
+  }, []);
+
+  const drawHeatMap = useCallback((canvas: HTMLCanvasElement | null, options?: DrawOptions) => {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const width = canvas.width;
     const height = canvas.height;
-    drawField(ctx, width, height);
+    const fieldDraw = options?.fieldDrawer || drawField;
+    const mapper = options?.coordMapper || toCanvas;
+    fieldDraw(ctx, width, height);
 
-    const events = filteredEvents();
+    const events = getEventsByPeriod(filteredEvents(), options?.periodFilter);
     if (events.length === 0) return;
 
     const gridSize = 20;
@@ -296,7 +448,7 @@ export default function VisualsPage() {
 
     events.forEach(event => {
       if (event.x == null || event.y == null) return;
-      const { x: canvasX, y: canvasY } = toCanvas(event.x, event.y, width, height);
+      const { x: canvasX, y: canvasY } = mapper(event.x, event.y, width, height);
       const col = Math.floor(canvasX / gridSize);
       const row = Math.floor(canvasY / gridSize);
 
@@ -330,21 +482,23 @@ export default function VisualsPage() {
     }
   }, [filteredEvents, drawField]);
 
-  const drawShotsMap = useCallback((canvas: HTMLCanvasElement | null) => {
+  const drawShotsMap = useCallback((canvas: HTMLCanvasElement | null, options?: DrawOptions) => {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const width = canvas.width;
     const height = canvas.height;
-    drawField(ctx, width, height);
+    const fieldDraw = options?.fieldDrawer || drawField;
+    const mapper = options?.coordMapper || toCanvas;
+    fieldDraw(ctx, width, height);
 
-    const shots = filteredEvents().filter(e =>
+    const shots = getEventsByPeriod(filteredEvents(), options?.periodFilter).filter(e =>
       e.eventType === 'Shot' || e.eventType === 'Goal'
     );
 
     shots.forEach(shot => {
-      const { x: canvasX, y: canvasY } = toCanvas(shot.x, shot.y, width, height);
+      const { x: canvasX, y: canvasY } = mapper(shot.x, shot.y, width, height);
 
       // Size based on xG (larger = higher xG)
       const baseSize = shot.eventType === 'Goal' ? 12 : 8;
@@ -371,7 +525,7 @@ export default function VisualsPage() {
       }
 
       // Draw xG label for larger view
-      if (shot.xg && canvas.width > 600) {
+      if (shot.xg && canvas.width > 300) {
         ctx.fillStyle = '#fff';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
@@ -380,16 +534,18 @@ export default function VisualsPage() {
     });
   }, [filteredEvents, drawField]);
 
-  const drawPassingMap = useCallback((canvas: HTMLCanvasElement | null) => {
+  const drawPassingMap = useCallback((canvas: HTMLCanvasElement | null, options?: DrawOptions) => {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const width = canvas.width;
     const height = canvas.height;
-    drawField(ctx, width, height);
+    const fieldDraw = options?.fieldDrawer || drawField;
+    const mapper = options?.coordMapper || toCanvas;
+    fieldDraw(ctx, width, height);
 
-    const passes = filteredEvents().filter(e =>
+    const passes = getEventsByPeriod(filteredEvents(), options?.periodFilter).filter(e =>
       e.eventType === 'Pass' && e.endX != null && e.endY != null
     );
 
@@ -397,8 +553,8 @@ export default function VisualsPage() {
     const passesToDraw = passes.slice(0, 500);
 
     passesToDraw.forEach(pass => {
-      const start = toCanvas(pass.x, pass.y, width, height);
-      const end = toCanvas(pass.endX!, pass.endY!, width, height);
+      const start = mapper(pass.x, pass.y, width, height);
+      const end = mapper(pass.endX!, pass.endY!, width, height);
 
       // Color by outcome (null outcome = completed pass in StatsBomb data)
       let color: string;
@@ -428,22 +584,24 @@ export default function VisualsPage() {
     });
   }, [filteredEvents, drawField]);
 
-  const drawProgressiveMap = useCallback((canvas: HTMLCanvasElement | null) => {
+  const drawProgressiveMap = useCallback((canvas: HTMLCanvasElement | null, options?: DrawOptions) => {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const width = canvas.width;
     const height = canvas.height;
-    drawField(ctx, width, height);
+    const fieldDraw = options?.fieldDrawer || drawField;
+    const mapper = options?.coordMapper || toCanvas;
+    fieldDraw(ctx, width, height);
 
-    const progressiveActions = filteredEvents().filter(e =>
+    const progressiveActions = getEventsByPeriod(filteredEvents(), options?.periodFilter).filter(e =>
       e.isProgressive && e.endX != null && e.endY != null
     );
 
     progressiveActions.forEach(action => {
-      const start = toCanvas(action.x, action.y, width, height);
-      const end = toCanvas(action.endX!, action.endY!, width, height);
+      const start = mapper(action.x, action.y, width, height);
+      const end = mapper(action.endX!, action.endY!, width, height);
 
       // Color by type
       const isPass = action.eventType === 'Pass';
@@ -476,14 +634,16 @@ export default function VisualsPage() {
     });
   }, [filteredEvents, drawField]);
 
-  const drawDistribution = useCallback((canvas: HTMLCanvasElement | null) => {
+  const drawDistribution = useCallback((canvas: HTMLCanvasElement | null, options?: DrawOptions) => {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const width = canvas.width;
     const height = canvas.height;
-    drawField(ctx, width, height);
+    const fieldDraw = options?.fieldDrawer || drawField;
+    const mapper = options?.coordMapper || toCanvas;
+    fieldDraw(ctx, width, height);
 
     // 6 zones using StatsBomb coordinates
     const zones = [
@@ -495,7 +655,7 @@ export default function VisualsPage() {
       { name: 'Att Third\nRight', xMin: 80, xMax: 120, yMin: 40, yMax: 80 },
     ];
 
-    const passes = filteredEvents().filter(e => e.eventType === 'Pass');
+    const passes = getEventsByPeriod(filteredEvents(), options?.periodFilter).filter(e => e.eventType === 'Pass');
     const zoneCounts: Record<string, number> = {};
 
     passes.forEach(pass => {
@@ -513,26 +673,28 @@ export default function VisualsPage() {
       const count = zoneCounts[zone.name] || 0;
       const intensity = count / maxCount;
 
-      const topLeft = toCanvas(zone.xMin, zone.yMin, width, height);
-      const bottomRight = toCanvas(zone.xMax, zone.yMax, width, height);
-      const w = bottomRight.x - topLeft.x;
-      const h = bottomRight.y - topLeft.y;
+      const p1 = mapper(zone.xMin, zone.yMin, width, height);
+      const p2 = mapper(zone.xMax, zone.yMax, width, height);
+      const rx = Math.min(p1.x, p2.x);
+      const ry = Math.min(p1.y, p2.y);
+      const rw = Math.abs(p2.x - p1.x);
+      const rh = Math.abs(p2.y - p1.y);
 
       ctx.fillStyle = `rgba(59, 130, 246, ${intensity * 0.5})`;
-      ctx.fillRect(topLeft.x, topLeft.y, w, h);
+      ctx.fillRect(rx, ry, rw, rh);
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
-      ctx.strokeRect(topLeft.x, topLeft.y, w, h);
+      ctx.strokeRect(rx, ry, rw, rh);
 
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 16px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(`${count}`, topLeft.x + w / 2, topLeft.y + h / 2);
+      ctx.fillText(`${count}`, rx + rw / 2, ry + rh / 2);
 
       ctx.font = '10px sans-serif';
       const lines = zone.name.split('\n');
       lines.forEach((line, i) => {
-        ctx.fillText(line, topLeft.x + w / 2, topLeft.y + h / 2 + 16 + i * 12);
+        ctx.fillText(line, rx + rw / 2, ry + rh / 2 + 16 + i * 12);
       });
     });
 
@@ -552,15 +714,25 @@ export default function VisualsPage() {
 
   useEffect(() => {
     if (!loading && activeVisual !== 'overview') {
-      switch (activeVisual) {
-        case 'heatmap': drawHeatMap(detailCanvasRef.current); break;
-        case 'shots': drawShotsMap(detailCanvasRef.current); break;
-        case 'passing': drawPassingMap(detailCanvasRef.current); break;
-        case 'distribution': drawDistribution(detailCanvasRef.current); break;
-        case 'progressive': drawProgressiveMap(detailCanvasRef.current); break;
+      const drawFns: Record<string, (canvas: HTMLCanvasElement | null, options?: DrawOptions) => void> = {
+        heatmap: drawHeatMap,
+        shots: drawShotsMap,
+        passing: drawPassingMap,
+        distribution: drawDistribution,
+        progressive: drawProgressiveMap,
+      };
+      const drawFn = drawFns[activeVisual];
+      if (drawFn) {
+        const verticalOptions = (period: number): DrawOptions => ({
+          coordMapper: toCanvasVertical,
+          fieldDrawer: drawFieldVertical,
+          periodFilter: period,
+        });
+        drawFn(detailCanvas1stHalfRef.current, verticalOptions(1));
+        drawFn(detailCanvas2ndHalfRef.current, verticalOptions(2));
       }
     }
-  }, [loading, activeVisual, selectedTeam, selectedMatch, selectedPlayer, drawHeatMap, drawShotsMap, drawPassingMap, drawDistribution, drawProgressiveMap]);
+  }, [loading, activeVisual, selectedTeam, selectedMatch, selectedPlayer, drawHeatMap, drawShotsMap, drawPassingMap, drawDistribution, drawProgressiveMap, drawFieldVertical]);
 
   if (loading) {
     return (
@@ -636,7 +808,7 @@ export default function VisualsPage() {
           </div>
 
           {/* Player Filter for detail view */}
-          {activeVisual !== 'overview' && (
+          {activeVisual !== 'overview' && canSelectPlayer && (
             <div>
               <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Player</label>
               <select
@@ -649,6 +821,15 @@ export default function VisualsPage() {
                   <option key={name} value={name}>{name}</option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {/* Locked player badge for players without selectAnyPlayer */}
+          {!canSelectPlayer && ownPlayerName && (
+            <div className="mt-6">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm bg-blaze-blue/15 text-blaze-blue border border-blaze-blue/20">
+                Viewing: {ownPlayerName}
+              </span>
             </div>
           )}
 
@@ -696,12 +877,12 @@ export default function VisualsPage() {
           )}
 
           {/* Clear filters */}
-          {(selectedTeam || selectedMatch || selectedPlayer || selectedPlayers.length > 0) && (
+          {(selectedTeam || selectedMatch || (canSelectPlayer && selectedPlayer) || selectedPlayers.length > 0) && (
             <button
               onClick={() => {
                 setSelectedTeam('');
                 setSelectedMatch(null);
-                setSelectedPlayer('');
+                setSelectedPlayer(canSelectPlayer ? '' : ownPlayerName);
                 setSelectedPlayers([]);
               }}
               className="mt-6 px-3 py-2 text-sm text-blaze-text-secondary hover:text-blaze-text"
@@ -792,8 +973,15 @@ export default function VisualsPage() {
               <X className="w-4 h-4 mr-1" /> Back to Overview
             </button>
           </div>
-          <div className="flex justify-center">
-            <canvas ref={detailCanvasRef} width={800} height={520} className="rounded-lg" style={{ maxWidth: '100%', height: 'auto' }} />
+          <div className="flex flex-col md:flex-row justify-center gap-4">
+            <div className="flex flex-col items-center">
+              <span className="text-sm font-medium text-blaze-text-secondary mb-2">1st Half</span>
+              <canvas ref={detailCanvas1stHalfRef} width={370} height={540} className="rounded-lg" style={{ maxWidth: '100%', height: 'auto' }} />
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="text-sm font-medium text-blaze-text-secondary mb-2">2nd Half</span>
+              <canvas ref={detailCanvas2ndHalfRef} width={370} height={540} className="rounded-lg" style={{ maxWidth: '100%', height: 'auto' }} />
+            </div>
           </div>
           <div className="mt-4 flex justify-center">
             {activeVisual === 'heatmap' && (
