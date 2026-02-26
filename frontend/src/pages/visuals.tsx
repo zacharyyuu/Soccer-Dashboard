@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { Map, Target, GitBranch, PieChart, Grid, X, Plus, Check, TrendingUp, Database } from 'lucide-react';
+import { Map, Target, GitBranch, PieChart, Grid, X, Plus, Check, TrendingUp, Database, Swords } from 'lucide-react';
 import {
   positionsAPI,
   playersAPI,
@@ -18,7 +18,7 @@ import type {
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/contexts/PermissionsContext';
 
-type VisualType = 'overview' | 'heatmap' | 'shots' | 'passing' | 'distribution' | 'progressive';
+type VisualType = 'overview' | 'heatmap' | 'shots' | 'passing' | 'distribution' | 'progressive' | 'duels';
 
 // =============================================================================
 // COORDINATE SYSTEM - StatsBomb 120x80
@@ -83,6 +83,7 @@ export default function VisualsPage() {
   const passingCanvasRef = useRef<HTMLCanvasElement>(null);
   const distributionCanvasRef = useRef<HTMLCanvasElement>(null);
   const progressiveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const duelsCanvasRef = useRef<HTMLCanvasElement>(null);
   const detailCanvas1stHalfRef = useRef<HTMLCanvasElement>(null);
   const detailCanvas2ndHalfRef = useRef<HTMLCanvasElement>(null);
 
@@ -701,6 +702,52 @@ export default function VisualsPage() {
     ctx.textAlign = 'left';
   }, [filteredEvents, drawField]);
 
+  const drawDuelsMap = useCallback((canvas: HTMLCanvasElement | null, options?: DrawOptions) => {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const width = canvas.width;
+    const height = canvas.height;
+    const fieldDraw = options?.fieldDrawer || drawField;
+    const mapper = options?.coordMapper || toCanvas;
+    fieldDraw(ctx, width, height);
+
+    const duels = getEventsByPeriod(filteredEvents(), options?.periodFilter).filter(e =>
+      e.eventType === 'Ground Duel'
+    );
+
+    duels.forEach(duel => {
+      if (duel.x == null || duel.y == null) return;
+      const { x: canvasX, y: canvasY } = mapper(duel.x, duel.y, width, height);
+
+      if (duel.outcome === 'Won') {
+        // Green circle for duels won
+        ctx.beginPath();
+        ctx.arc(canvasX, canvasY, 7, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.8)';
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        // Red X for duels lost
+        const size = 6;
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.9)';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(canvasX - size, canvasY - size);
+        ctx.lineTo(canvasX + size, canvasY + size);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(canvasX + size, canvasY - size);
+        ctx.lineTo(canvasX - size, canvasY + size);
+        ctx.stroke();
+      }
+    });
+  }, [filteredEvents, drawField]);
+
   // Redraw on filter changes
   useEffect(() => {
     if (!loading && activeVisual === 'overview') {
@@ -709,8 +756,9 @@ export default function VisualsPage() {
       drawPassingMap(passingCanvasRef.current);
       drawDistribution(distributionCanvasRef.current);
       drawProgressiveMap(progressiveCanvasRef.current);
+      drawDuelsMap(duelsCanvasRef.current);
     }
-  }, [loading, activeVisual, selectedTeam, selectedMatch, selectedPlayers, drawHeatMap, drawShotsMap, drawPassingMap, drawDistribution, drawProgressiveMap]);
+  }, [loading, activeVisual, selectedTeam, selectedMatch, selectedPlayers, drawHeatMap, drawShotsMap, drawPassingMap, drawDistribution, drawProgressiveMap, drawDuelsMap]);
 
   useEffect(() => {
     if (!loading && activeVisual !== 'overview') {
@@ -720,6 +768,7 @@ export default function VisualsPage() {
         passing: drawPassingMap,
         distribution: drawDistribution,
         progressive: drawProgressiveMap,
+        duels: drawDuelsMap,
       };
       const drawFn = drawFns[activeVisual];
       if (drawFn) {
@@ -732,7 +781,7 @@ export default function VisualsPage() {
         drawFn(detailCanvas2ndHalfRef.current, verticalOptions(2));
       }
     }
-  }, [loading, activeVisual, selectedTeam, selectedMatch, selectedPlayer, drawHeatMap, drawShotsMap, drawPassingMap, drawDistribution, drawProgressiveMap, drawFieldVertical]);
+  }, [loading, activeVisual, selectedTeam, selectedMatch, selectedPlayer, drawHeatMap, drawShotsMap, drawPassingMap, drawDistribution, drawProgressiveMap, drawDuelsMap, drawFieldVertical]);
 
   if (loading) {
     return (
@@ -747,6 +796,8 @@ export default function VisualsPage() {
   const goals = currentEvents.filter(e => e.eventType === 'Goal');
   const passes = currentEvents.filter(e => e.eventType === 'Pass');
   const progressive = currentEvents.filter(e => e.isProgressive);
+  const duels = currentEvents.filter(e => e.eventType === 'Ground Duel');
+  const duelsWon = duels.filter(e => e.outcome === 'Won');
   const totalXg = shots.reduce((sum, s) => sum + (s.xg || 0), 0);
 
   return (
@@ -769,6 +820,7 @@ export default function VisualsPage() {
         <VisualTab active={activeVisual === 'shots'} onClick={() => setActiveVisual('shots')} icon={Target} label="Shots Map" />
         <VisualTab active={activeVisual === 'passing'} onClick={() => setActiveVisual('passing')} icon={GitBranch} label="Passing" />
         <VisualTab active={activeVisual === 'progressive'} onClick={() => setActiveVisual('progressive')} icon={TrendingUp} label="Progressive" />
+        <VisualTab active={activeVisual === 'duels'} onClick={() => setActiveVisual('duels')} icon={Swords} label="Duels" />
         <VisualTab active={activeVisual === 'distribution'} onClick={() => setActiveVisual('distribution')} icon={PieChart} label="Distribution" />
       </div>
 
@@ -951,6 +1003,14 @@ export default function VisualsPage() {
             <canvas ref={progressiveCanvasRef} width={360} height={240} className="rounded-lg w-full" />
           </MapCard>
 
+          <MapCard title="Duels Map" icon={Swords} onClick={() => setActiveVisual('duels')}
+            legend={<div className="flex items-center space-x-2 text-xs text-blaze-text-secondary">
+              <span className="w-3 h-3 bg-green-500 rounded-full"></span><span>Won</span>
+              <span className="text-red-500 font-bold text-sm leading-none">&#10005;</span><span>Lost</span>
+            </div>}>
+            <canvas ref={duelsCanvasRef} width={360} height={240} className="rounded-lg w-full" />
+          </MapCard>
+
           <MapCard title="Pass Distribution" icon={PieChart} onClick={() => setActiveVisual('distribution')}
             legend={<div className="text-xs text-blaze-text-secondary">Pass count per zone</div>}>
             <canvas ref={distributionCanvasRef} width={360} height={240} className="rounded-lg w-full" />
@@ -967,6 +1027,7 @@ export default function VisualsPage() {
               {activeVisual === 'shots' && 'Shots Map'}
               {activeVisual === 'passing' && 'Passing Map'}
               {activeVisual === 'progressive' && 'Progressive Actions'}
+              {activeVisual === 'duels' && 'Duels Map'}
               {activeVisual === 'distribution' && 'Pass Distribution'}
             </h2>
             <button onClick={() => setActiveVisual('overview')} className="flex items-center text-sm text-blaze-text-secondary hover:text-blaze-text">
@@ -1012,6 +1073,12 @@ export default function VisualsPage() {
                 <span className="flex items-center"><span className="w-4 h-1 bg-amber-500 mr-2 inline-block"></span>Progressive Carry</span>
               </div>
             )}
+            {activeVisual === 'duels' && (
+              <div className="flex items-center space-x-4 text-sm text-blaze-text-secondary">
+                <span className="flex items-center"><span className="w-4 h-4 bg-green-500 rounded-full mr-2"></span>Won</span>
+                <span className="flex items-center"><span className="text-red-500 font-bold mr-2">&#10005;</span>Lost</span>
+              </div>
+            )}
             {activeVisual === 'distribution' && (
               <div className="text-sm text-blaze-text-secondary">Numbers show pass count in each zone. Darker = more passes</div>
             )}
@@ -1020,12 +1087,13 @@ export default function VisualsPage() {
       )}
 
       {/* Stats Summary */}
-      <div className="mt-6 grid grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="mt-6 grid grid-cols-2 md:grid-cols-6 gap-4">
         <StatCard value={currentEvents.length.toLocaleString()} label="Total Events" />
         <StatCard value={goals.length} label="Goals" color="green" />
         <StatCard value={shots.length} label="Shots" color="red" subValue={`${totalXg.toFixed(2)} xG`} />
         <StatCard value={passes.length.toLocaleString()} label="Passes" color="blue" />
         <StatCard value={progressive.length} label="Progressive" color="amber" />
+        <StatCard value={duels.length} label="Duels" color="amber" subValue={`${duelsWon.length} won`} />
       </div>
 
       {/* Top Scorers/Passers for filtered data */}

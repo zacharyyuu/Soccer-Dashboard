@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { Check, Square, CheckSquare, ChevronLeft, ChevronRight } from 'lucide-react';
-import { matchesAPI, statsAPI, playersAPI, leagueAPI, teamsAPI } from '@/lib/api';
-import type { Match, PlayerStats, Player, LeagueTable, Team } from '@/lib/api';
+import { matchesAPI, statsAPI, playersAPI, leagueAPI, teamsAPI, unifiedEventsAPI } from '@/lib/api';
+import type { Match, PlayerStats, Player, LeagueTable, Team, UnifiedEvent } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 
 type HalfView = 'total' | 'first' | 'second';
@@ -20,6 +20,9 @@ export default function TeamStatsPage() {
 
   // League table state (view-only, management is in Admin page)
   const [leagueTables, setLeagueTables] = useState<LeagueTable[]>([]);
+
+  // Set piece events
+  const [matchEvents, setMatchEvents] = useState<UnifiedEvent[]>([]);
 
   // Derive team names dynamically from loaded matches
   const matchTeams = Array.from(new Set(matches.map(m => m.team).filter(Boolean)));
@@ -98,6 +101,19 @@ export default function TeamStatsPage() {
       console.error('Failed to fetch league tables:', error);
     }
   }
+
+  // Fetch events for selected matches (for set piece stats)
+  useEffect(() => {
+    if (selectedMatchIds.size === 0) { setMatchEvents([]); return; }
+    (async () => {
+      const allEvts: UnifiedEvent[] = [];
+      for (const mid of Array.from(selectedMatchIds)) {
+        const evts = await unifiedEventsAPI.getAllFlat({ matchId: mid });
+        allEvts.push(...evts);
+      }
+      setMatchEvents(allEvts);
+    })();
+  }, [selectedMatchIds]);
 
   // Filter matches by team
   const filteredMatches = selectedTeam === 'All Teams'
@@ -196,29 +212,136 @@ export default function TeamStatsPage() {
   const ours = sumStats(ourStats);
   const theirs = sumStats(oppStats);
 
-  // Use match scores for goals (more reliable than summing from stats)
-  const ourGoals = selectedMatches.reduce((sum, m) => sum + m.homeScore, 0);
-  const oppGoals = selectedMatches.reduce((sum, m) => sum + m.awayScore, 0);
+  // Build per-match "our team name" from event data.
+  // The team with the most events is ours — avoids relying on match.team/opponent
+  // which may not exactly match the team names in events.
+  const ourTeamByMatch = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of selectedMatches) {
+      const evtsForMatch = matchEvents.filter(e => e.matchId === m.id);
+      const teamCounts = new Map<string, number>();
+      evtsForMatch.forEach(e => {
+        if (e.team) teamCounts.set(e.team, (teamCounts.get(e.team) || 0) + 1);
+      });
+      let ourName = m.team; // fallback to match doc
+      let maxCount = 0;
+      teamCounts.forEach((count, team) => {
+        if (count > maxCount) { maxCount = count; ourName = team; }
+      });
+      map.set(m.id, ourName);
+    }
+    return map;
+  }, [matchEvents, selectedMatches]);
+
+  // Compute per-match goals from events (used for totals, W/D/L, badges, score display)
+  const goalsByMatch = useMemo(() => {
+    const map = new Map<string, { ours: number; theirs: number }>();
+    // Initialize all selected matches
+    for (const m of selectedMatches) {
+      map.set(m.id, { ours: m.homeScore, theirs: m.awayScore }); // fallback to stored scores
+    }
+    // Overwrite with event-derived counts when events are loaded
+    const goalEvents = matchEvents.filter(e => e.eventType === 'Goal');
+    if (goalEvents.length > 0) {
+      // Reset counts for matches that have events
+      const matchesWithEvents = new Set(matchEvents.map(e => e.matchId));
+      matchesWithEvents.forEach(mid => {
+        if (map.has(mid)) map.set(mid, { ours: 0, theirs: 0 });
+      });
+      // Build opponent name lookup per match
+      const opponentByMatch = new Map<string, string>();
+      for (const m of selectedMatches) {
+        if (m.opponent) opponentByMatch.set(m.id, m.opponent.toLowerCase());
+      }
+      for (const e of goalEvents) {
+        const entry = map.get(e.matchId);
+        if (!entry) continue;
+        const opponent = opponentByMatch.get(e.matchId) || '';
+        // A goal is an opponent goal if playerName matches the opponent team name
+        if (e.playerName && opponent && e.playerName.toLowerCase() === opponent) {
+          entry.theirs++;
+        } else {
+          entry.ours++;
+        }
+      }
+    }
+    return map;
+  }, [matchEvents, ourTeamByMatch, selectedMatches]);
+
+  const ourGoals = Array.from(goalsByMatch.values()).reduce((sum, g) => sum + g.ours, 0);
+  const oppGoals = Array.from(goalsByMatch.values()).reduce((sum, g) => sum + g.theirs, 0);
+
+  // Sync event-derived scores back to Firestore so matches page stays updated
+  const syncedEventsRef = useRef<number>(0);
+  useEffect(() => {
+    if (matchEvents.length === 0 || matchEvents.length === syncedEventsRef.current) return;
+    syncedEventsRef.current = matchEvents.length;
+    (async () => {
+      let anyUpdated = false;
+      for (const m of selectedMatches) {
+        const g = goalsByMatch.get(m.id);
+        if (!g) continue;
+        if (m.homeScore !== g.ours || m.awayScore !== g.theirs) {
+          await matchesAPI.update(m.id, { homeScore: g.ours, awayScore: g.theirs });
+          anyUpdated = true;
+        }
+      }
+      if (anyUpdated) {
+        const updated = await matchesAPI.getAll();
+        setMatches(updated);
+      }
+    })();
+  }, [matchEvents, goalsByMatch]);
+
+  // Compute cards from events (same approach as goals)
+  const { ourYellows, oppYellows, ourReds, oppReds } = useMemo(() => {
+    let oY = 0, tY = 0, oR = 0, tR = 0;
+    for (const e of matchEvents) {
+      if (e.eventType !== 'Yellow Card' && e.eventType !== 'Red Card') continue;
+      const ourName = ourTeamByMatch.get(e.matchId);
+      if (!ourName) continue;
+      const isOurs = e.team === ourName || !e.team;
+      if (e.eventType === 'Yellow Card') { isOurs ? oY++ : tY++; }
+      else { isOurs ? oR++ : tR++; }
+    }
+    return { ourYellows: oY, oppYellows: tY, ourReds: oR, oppReds: tR };
+  }, [matchEvents, ourTeamByMatch]);
 
   // Check if opponent data exists (manual tagging only captures our team)
   const hasOpponentData = oppStats.length > 0;
 
-  // Possession estimate from pass volume (only meaningful with opponent data)
-  const totalPasses = ours.passesAttempted + theirs.passesAttempted;
-  const ourPossession = totalPasses > 0 ? Math.round((ours.passesAttempted / totalPasses) * 100) : 50;
-  const oppPossession = 100 - ourPossession;
+  // Set piece success rates (uses ourTeamByMatch for reliable classification)
+  const setPieceStats = useMemo(() => {
+    const types = ['Throw In', 'Corner', 'Free Kick'] as const;
+    const make = () => ({ total: 0, success: 0 });
+    const ourSP = { 'Throw In': make(), 'Corner': make(), 'Free Kick': make() };
+    const theirSP = { 'Throw In': make(), 'Corner': make(), 'Free Kick': make() };
+
+    for (const e of matchEvents) {
+      if (!types.includes(e.eventType as typeof types[number])) continue;
+      const ourName = ourTeamByMatch.get(e.matchId);
+      if (!ourName) continue;
+      const isOurs = e.team === ourName || !e.team;
+      const bucket = isOurs ? ourSP : theirSP;
+      bucket[e.eventType as typeof types[number]].total++;
+      if (e.outcome === 'Success') bucket[e.eventType as typeof types[number]].success++;
+    }
+    return { ours: ourSP, theirs: theirSP };
+  }, [matchEvents, ourTeamByMatch]);
 
   const ourShotsOffTarget = ours.shots - ours.shotsOnTarget;
   const oppShotsOffTarget = theirs.shots - theirs.shotsOnTarget;
 
   const metrics: { label: string; ours: string | number; theirs: string | number }[] = [
     { label: 'Goals', ours: ourGoals, theirs: oppGoals },
-    { label: 'Possession %', ours: hasOpponentData ? `${ourPossession}%` : '-', theirs: hasOpponentData ? `${oppPossession}%` : '-' },
+    { label: 'Possession %', ours: '-', theirs: '-' },
     { label: 'Total Shots', ours: ours.shots, theirs: theirs.shots },
     { label: 'Shots on Target', ours: ours.shotsOnTarget, theirs: theirs.shotsOnTarget },
     { label: 'Shots off Target', ours: ourShotsOffTarget, theirs: oppShotsOffTarget },
-    { label: 'Total Passes', ours: ours.passesAttempted, theirs: hasOpponentData ? theirs.passesAttempted : '-' },
+    { label: 'Total Passes', ours: '-', theirs: '-' },
     { label: 'Fouls', ours: ours.fouls, theirs: theirs.fouls },
+    { label: 'Yellow Cards', ours: ourYellows, theirs: oppYellows },
+    { label: 'Red Cards', ours: ourReds, theirs: oppReds },
   ];
 
   function toggleMatch(matchId: string) {
@@ -239,10 +362,16 @@ export default function TeamStatsPage() {
     }
   }
 
+  function getMatchGoals(match: Match) {
+    const g = goalsByMatch.get(match.id);
+    return g || { ours: match.homeScore, theirs: match.awayScore };
+  }
+
   function getResultBadge(match: Match) {
-    if (match.homeScore > match.awayScore) {
+    const g = getMatchGoals(match);
+    if (g.ours > g.theirs) {
       return <span className="px-2 py-0.5 text-xs font-medium bg-blaze-green/20 text-blaze-green rounded">W</span>;
-    } else if (match.homeScore < match.awayScore) {
+    } else if (g.ours < g.theirs) {
       return <span className="px-2 py-0.5 text-xs font-medium bg-red-500/20 text-red-400 rounded">L</span>;
     }
     return <span className="px-2 py-0.5 text-xs font-medium bg-yellow-500/20 text-yellow-400 rounded">D</span>;
@@ -327,6 +456,32 @@ export default function TeamStatsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Match Selector */}
         <div className="lg:col-span-1">
+          {/* W/D/L Banner */}
+          {selectedMatchIds.size > 0 && (
+            <div className="mb-3 bg-blaze-surface rounded-xl shadow-sm p-2">
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <p className="text-lg font-bold text-blaze-green">
+                    {selectedMatches.filter(m => { const g = getMatchGoals(m); return g.ours > g.theirs; }).length}
+                  </p>
+                  <p className="text-xs text-blaze-text-secondary">Wins</p>
+                </div>
+                <div>
+                  <p className="text-lg font-bold text-yellow-600">
+                    {selectedMatches.filter(m => { const g = getMatchGoals(m); return g.ours === g.theirs; }).length}
+                  </p>
+                  <p className="text-xs text-blaze-text-secondary">Draws</p>
+                </div>
+                <div>
+                  <p className="text-lg font-bold text-red-600">
+                    {selectedMatches.filter(m => { const g = getMatchGoals(m); return g.ours < g.theirs; }).length}
+                  </p>
+                  <p className="text-xs text-blaze-text-secondary">Losses</p>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="bg-blaze-surface rounded-xl shadow-sm overflow-hidden">
             <div className="px-4 py-3 border-b bg-blaze-surface-light flex justify-between items-center">
               <h2 className="font-semibold text-blaze-text">Matches</h2>
@@ -384,7 +539,7 @@ export default function TeamStatsPage() {
                             {new Date(match.date).toLocaleDateString()}
                           </p>
                           <p className="text-sm font-medium">
-                            {match.homeScore} - {match.awayScore}
+                            {getMatchGoals(match).ours} - {getMatchGoals(match).theirs}
                           </p>
                         </div>
                         {match.team && selectedTeam === 'All Teams' && (
@@ -447,27 +602,38 @@ export default function TeamStatsPage() {
                 ))}
               </div>
 
-              <div className="mt-4 bg-blaze-surface rounded-xl shadow-sm p-4">
-                <div className="grid grid-cols-3 gap-4 text-center">
-                  <div>
-                    <p className="text-2xl font-bold text-blaze-green">
-                      {selectedMatches.filter(m => m.homeScore > m.awayScore).length}
-                    </p>
-                    <p className="text-sm text-blaze-text-secondary">Wins</p>
+              {/* Set Pieces Table */}
+              <div className="mt-4 bg-blaze-surface rounded-xl shadow-sm overflow-hidden">
+                <div className="grid grid-cols-3 bg-blaze-surface-light border-b">
+                  <div className="px-6 py-3 text-center">
+                    <p className="text-sm font-bold text-blaze-green">Our Team</p>
                   </div>
-                  <div>
-                    <p className="text-2xl font-bold text-yellow-600">
-                      {selectedMatches.filter(m => m.homeScore === m.awayScore).length}
-                    </p>
-                    <p className="text-sm text-blaze-text-secondary">Draws</p>
+                  <div className="px-6 py-3 text-center border-x">
+                    <p className="text-sm font-bold text-blaze-text-secondary">Set Pieces</p>
                   </div>
-                  <div>
-                    <p className="text-2xl font-bold text-red-600">
-                      {selectedMatches.filter(m => m.homeScore < m.awayScore).length}
-                    </p>
-                    <p className="text-sm text-blaze-text-secondary">Losses</p>
+                  <div className="px-6 py-3 text-center">
+                    <p className="text-sm font-bold text-red-500">Opponent</p>
                   </div>
                 </div>
+                {(['Throw In', 'Corner', 'Free Kick'] as const).map((type, idx) => {
+                  const o = setPieceStats.ours[type];
+                  const t = setPieceStats.theirs[type];
+                  const fmt = (s: { total: number; success: number }) =>
+                    s.total === 0 ? '-' : `${s.success}/${s.total} (${Math.round((s.success / s.total) * 100)}%)`;
+                  return (
+                    <div key={type} className={`grid grid-cols-3 ${idx < 2 ? 'border-b' : ''}`}>
+                      <div className="px-6 py-3 text-center">
+                        <p className="text-base font-semibold text-blaze-text">{fmt(o)}</p>
+                      </div>
+                      <div className="px-6 py-3 text-center border-x bg-blaze-surface-light">
+                        <p className="text-sm font-medium text-blaze-text-secondary">{type}s</p>
+                      </div>
+                      <div className="px-6 py-3 text-center">
+                        <p className="text-base font-semibold text-blaze-text">{fmt(t)}</p>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </>
           )}

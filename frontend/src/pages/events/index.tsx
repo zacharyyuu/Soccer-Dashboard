@@ -424,23 +424,17 @@ export default function EventsPage() {
       if (matchId && result.created > 0) {
         const importedGoals = events.filter(e => e.eventType === 'Goal');
         if (importedGoals.length > 0) {
-          const match = matches.find(m => m.id === matchId);
-          if (match) {
-            // Fetch all events (including previously imported) for accurate count
+          // Read fresh from Firestore (not stale React state)
+          const freshMatch = await matchesAPI.getOne(matchId);
+          if (freshMatch) {
             const allMatchEvents = await unifiedEventsAPI.getAllFlat({ matchId });
             const allGoals = allMatchEvents.filter(e => e.eventType === 'Goal');
-            // Most common team = ours
-            const teamCounts = new Map<string, number>();
-            allMatchEvents.forEach(e => {
-              if (e.team) teamCounts.set(e.team, (teamCounts.get(e.team) || 0) + 1);
-            });
-            let ourTeamName = match.team;
-            let maxCount = 0;
-            teamCounts.forEach((count, team) => {
-              if (count > maxCount) { maxCount = count; ourTeamName = team; }
-            });
-            const homeGoals = allGoals.filter(e => e.team === ourTeamName || !e.team).length;
-            const awayGoals = allGoals.filter(e => e.team && e.team !== ourTeamName).length;
+            const opponent = freshMatch.opponent?.toLowerCase() || '';
+            // A goal is an opponent goal if playerName matches the opponent team name
+            const awayGoals = allGoals.filter(e =>
+              e.playerName && opponent && e.playerName.toLowerCase() === opponent
+            ).length;
+            const homeGoals = allGoals.length - awayGoals;
             await matchesAPI.update(matchId, { homeScore: homeGoals, awayScore: awayGoals });
             const updatedMatches = await matchesAPI.getAll();
             setMatches(updatedMatches);
@@ -589,10 +583,16 @@ export default function EventsPage() {
       }
 
       // Update match scores from Goal events
-      if (match) {
+      // Read fresh from Firestore (not stale React state)
+      const freshMatch = await matchesAPI.getOne(matchId);
+      if (freshMatch) {
         const goalEvents = allEvents.filter(e => e.eventType === 'Goal');
-        const homeGoals = goalEvents.filter(e => e.team !== matchOpponent).length;
-        const awayGoals = goalEvents.filter(e => e.team === matchOpponent).length;
+        const opponent = freshMatch.opponent?.toLowerCase() || '';
+        // A goal is an opponent goal if playerName matches the opponent team name
+        const awayGoals = goalEvents.filter(e =>
+          e.playerName && opponent && e.playerName.toLowerCase() === opponent
+        ).length;
+        const homeGoals = goalEvents.length - awayGoals;
         await matchesAPI.update(matchId, { homeScore: homeGoals, awayScore: awayGoals });
         const updatedMatches = await matchesAPI.getAll();
         setMatches(updatedMatches);
