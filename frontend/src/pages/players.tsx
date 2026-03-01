@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Plus, Edit2, Trash2, User, ChevronDown, X, Users } from 'lucide-react';
-import { playersAPI, Player, PlayerCreate } from '@/lib/api';
+import { playersAPI, matchesAPI, Player, PlayerCreate } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/contexts/PermissionsContext';
-
-// Available teams
-const TEAMS = ['School Varsity', 'YPL U18', 'First Team'];
 
 // Detailed position options
 const POSITIONS = [
@@ -33,6 +30,7 @@ export default function PlayersPage() {
   const canManagePlayers = hasCapability('managePlayers');
 
   const [players, setPlayers] = useState<Player[]>([]);
+  const [teams, setTeams] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingPlayer, setEditingPlayer] = useState<Player | null>(null);
@@ -46,6 +44,25 @@ export default function PlayersPage() {
   });
   const [showAltPositions, setShowAltPositions] = useState(false);
   const [selectedAltPositions, setSelectedAltPositions] = useState<string[]>([]);
+
+  // Build team list from matches + player records on mount
+  useEffect(() => {
+    async function fetchTeams() {
+      try {
+        const [allPlayers, matches] = await Promise.all([
+          playersAPI.getAll(),
+          matchesAPI.getAll(),
+        ]);
+        const teamSet = new Set<string>();
+        matches.forEach(m => { if (m.team) teamSet.add(m.team); });
+        allPlayers.forEach(p => { if (p.team) teamSet.add(p.team); });
+        setTeams(Array.from(teamSet).sort());
+      } catch (error) {
+        console.error('Failed to fetch teams:', error);
+      }
+    }
+    fetchTeams();
+  }, []);
 
   useEffect(() => {
     fetchPlayers();
@@ -161,7 +178,7 @@ export default function PlayersPage() {
               className="px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
             >
               <option value="">All Teams</option>
-              {TEAMS.map((team) => (
+              {teams.map((team) => (
                 <option key={team} value={team}>{team}</option>
               ))}
             </select>
@@ -392,7 +409,7 @@ export default function PlayersPage() {
                     className="w-full px-3 py-2 bg-blaze-surface-light border border-blaze-border rounded-lg text-blaze-text focus:ring-2 focus:ring-blaze-blue focus:border-transparent"
                   >
                     <option value="">Select team</option>
-                    {TEAMS.map((team) => (
+                    {teams.map((team) => (
                       <option key={team} value={team}>{team}</option>
                     ))}
                   </select>

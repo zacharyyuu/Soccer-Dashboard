@@ -16,9 +16,8 @@ import {
   MessageCircle,
   Dumbbell,
   LogOut,
-  Shield,
   Mail,
-  Flame,
+  ArrowLeft,
   Calendar,
   Video,
   Film,
@@ -37,7 +36,7 @@ const navigation: NavItem[] = [
   { name: 'Matches', href: '/matches', icon: Calendar, pageKey: 'matches' },
   { name: 'Team Stats', href: '/team-stats', icon: BarChart3, pageKey: 'teamStats' },
   { name: 'Events', href: '/events', icon: Tag, pageKey: 'events' },
-  { name: 'Manual Tagging', href: '/events/manual-tagging', icon: Edit3, pageKey: 'manualTagging' },
+  { name: 'Manual Tagging', href: '/manual-tagging', icon: Edit3, pageKey: 'manualTagging' },
   { name: 'Personal Stats', href: '/personal-stats', icon: User, pageKey: 'personalStats' },
   { name: 'Visuals', href: '/visuals', icon: Map, pageKey: 'visuals' },
   { name: 'Videos', href: '/videos', icon: Video, pageKey: 'videos' },
@@ -46,7 +45,6 @@ const navigation: NavItem[] = [
   { name: 'Recovery & Fitness', href: '/fitness', icon: Dumbbell, pageKey: 'fitness' },
   { name: 'Coach AI', href: '/coach', icon: MessageCircle, pageKey: 'coachAi' },
   { name: 'Players', href: '/players', icon: Users, pageKey: 'players' },
-  { name: 'Admin', href: '/admin', icon: Shield, pageKey: 'admin' },
 ];
 
 // Custom Fireball Icon Component
@@ -128,25 +126,36 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {/* Navigation */}
         <nav className="flex-1 mt-4 overflow-y-auto px-3">
           {filteredNavigation.map((item) => {
-            const isActive = router.pathname === item.href
-              || (item.href === '/events' && router.pathname.startsWith('/events/'));
-            const isSubItem = item.href.split('/').length > 2;
+            const isActive = router.pathname === item.href;
             return (
               <Link
                 key={item.name}
                 href={item.href}
-                className={`flex items-center ${isSubItem ? 'pl-8 pr-4' : 'px-4'} py-3 mb-1 text-sm font-medium rounded-lg transition-all duration-200 ${
+                className={`flex items-center px-4 py-3 mb-1 text-sm font-medium rounded-lg transition-all duration-200 ${
                   isActive
                     ? 'bg-blaze-blue/20 text-blaze-blue border-l-2 border-blaze-blue shadow-glow-blue'
                     : 'text-blaze-text-secondary hover:bg-blaze-surface-light hover:text-blaze-text'
                 }`}
               >
-                <item.icon className={`w-5 h-5 mr-3 ${isActive ? 'text-blaze-blue' : ''} ${isSubItem ? 'w-4 h-4' : ''}`} />
+                <item.icon className={`w-5 h-5 mr-3 ${isActive ? 'text-blaze-blue' : ''}`} />
                 {item.name}
               </Link>
             );
           })}
         </nav>
+
+        {/* Back to Admin link */}
+        {user && user.role === 'admin' && (
+          <div className="px-3 pb-2">
+            <Link
+              href="/admin"
+              className="flex items-center gap-2 w-full px-4 py-2.5 text-sm font-medium text-blaze-text-secondary hover:text-purple-400 hover:bg-purple-500/10 rounded-lg transition-all duration-200 border border-blaze-border"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to Admin
+            </Link>
+          </div>
+        )}
 
         {/* User profile section */}
         {user && (

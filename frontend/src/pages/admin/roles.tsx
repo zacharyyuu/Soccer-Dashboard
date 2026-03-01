@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import AdminLayout from '@/components/admin/AdminLayout';
+import AdminPageWrapper from '@/components/admin/AdminPageWrapper';
 import { CheckCircle, XCircle, Save, RotateCcw, AlertTriangle } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/contexts/PermissionsContext';
@@ -115,7 +115,7 @@ export default function RolesPage() {
   const totalItems = PAGE_META.length + CAPABILITY_META.length;
 
   return (
-    <AdminLayout title="Roles & Permissions" subtitle="Configure feature access for each role">
+    <AdminPageWrapper title="Roles & Permissions" subtitle="Configure feature access for each role">
       {/* Save Bar */}
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-3">
@@ -291,6 +291,6 @@ export default function RolesPage() {
         </div>
         <span className="text-xs text-blaze-text-muted">Click any icon to toggle. Changes are not saved until you press Save.</span>
       </div>
-    </AdminLayout>
+    </AdminPageWrapper>
   );
 }

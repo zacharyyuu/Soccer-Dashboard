@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import AdminLayout from '@/components/admin/AdminLayout';
+import AdminPageWrapper from '@/components/admin/AdminPageWrapper';
 import DataTable from '@/components/admin/DataTable';
 import type { Column } from '@/components/admin/DataTable';
 import ConfirmModal from '@/components/admin/ConfirmModal';
@@ -251,7 +251,7 @@ export default function NotificationsPage() {
   );
 
   return (
-    <AdminLayout title="Announcements" subtitle="Create and manage announcements for your team">
+    <AdminPageWrapper title="Announcements" subtitle="Create and manage announcements for your team">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-2 text-blaze-text-secondary">
@@ -401,6 +401,6 @@ export default function NotificationsPage() {
         variant="danger"
         loading={deleting}
       />
-    </AdminLayout>
+    </AdminPageWrapper>
   );
 }

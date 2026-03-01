@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import AdminLayout from '@/components/admin/AdminLayout';
+import AdminPageWrapper from '@/components/admin/AdminPageWrapper';
 import DataTable from '@/components/admin/DataTable';
 import ConfirmModal from '@/components/admin/ConfirmModal';
 import type { Column } from '@/components/admin/DataTable';
@@ -1320,7 +1320,7 @@ export default function TeamsPage() {
   ];
 
   return (
-    <AdminLayout title="Teams & Seasons" subtitle="Manage teams, seasons, and league configuration">
+    <AdminPageWrapper title="Teams & Seasons" subtitle="Manage teams, seasons, and league configuration">
       {/* Tab button group */}
       <div className="flex gap-1 bg-blaze-surface-light rounded-lg p-1 w-fit">
         {tabs.map(tab => (
@@ -1344,6 +1344,6 @@ export default function TeamsPage() {
         {activeTab === 'seasons' && <SeasonsTab />}
         {activeTab === 'league' && <LeagueConfigTab />}
       </div>
-    </AdminLayout>
+    </AdminPageWrapper>
   );
 }

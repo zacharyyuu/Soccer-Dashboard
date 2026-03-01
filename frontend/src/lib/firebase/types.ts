@@ -64,7 +64,7 @@ export const DEFAULT_PERMISSIONS: Record<string, RolePermissions> = {
   },
   player: {
     pages: {
-      dashboard: true, matches: false, teamStats: true, events: true, manualTagging: false,
+      dashboard: true, matches: false, teamStats: true, events: true, manualTagging: true,
       personalStats: true, visuals: true, videos: true, highlights: true, messages: true,
       fitness: true, coachAi: true, players: false, admin: false,
     },

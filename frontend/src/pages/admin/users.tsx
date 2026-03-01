@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import AdminLayout from '@/components/admin/AdminLayout';
+import AdminPageWrapper from '@/components/admin/AdminPageWrapper';
 import DataTable from '@/components/admin/DataTable';
 import ConfirmModal from '@/components/admin/ConfirmModal';
 import StatCard from '@/components/admin/StatCard';
@@ -535,7 +535,7 @@ export default function UsersPage() {
   ];
 
   return (
-    <AdminLayout title="Users" subtitle="Manage user accounts and access">
+    <AdminPageWrapper title="Users" subtitle="Manage user accounts and access">
       {/* Stats Row */}
       {userStats && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
@@ -827,6 +827,6 @@ export default function UsersPage() {
         onCancel={() => setConfirmModal((prev) => ({ ...prev, open: false }))}
         loading={actionLoading}
       />
-    </AdminLayout>
+    </AdminPageWrapper>
   );
 }

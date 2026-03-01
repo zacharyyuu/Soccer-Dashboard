@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import AdminLayout from '@/components/admin/AdminLayout';
+import AdminPageWrapper from '@/components/admin/AdminPageWrapper';
 import DataTable from '@/components/admin/DataTable';
 import type { Column } from '@/components/admin/DataTable';
 import ConfirmModal from '@/components/admin/ConfirmModal';
@@ -232,7 +232,7 @@ export default function FeedbackPage() {
   const inProgressCount = items.filter((f) => f.status === 'in_progress').length;
 
   return (
-    <AdminLayout title="Feedback" subtitle="Review and respond to user feedback">
+    <AdminPageWrapper title="Feedback" subtitle="Review and respond to user feedback">
       {/* Stats Bar */}
       <div className="flex items-center gap-4 mb-6 text-sm">
         <div className="flex items-center gap-2 text-blaze-text-secondary">
@@ -408,6 +408,6 @@ export default function FeedbackPage() {
         variant="danger"
         loading={deleting}
       />
-    </AdminLayout>
+    </AdminPageWrapper>
   );
 }

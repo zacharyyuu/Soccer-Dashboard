@@ -289,7 +289,7 @@ export default function HomePage() {
       <div className="mb-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-bold text-blaze-text">Coach Dashboard</h1>
+            <h1 className="text-3xl font-bold text-blaze-text">{user?.name ? `${user.name}'s Dashboard` : 'Dashboard'}</h1>
             {coachTeams.length > 0 && (
               <div className="flex items-center gap-2">
                 {coachTeams.length === 1 ? (
@@ -1088,7 +1088,7 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
     <div className="max-w-7xl mx-auto">
       {/* Header */}
       <div className="mb-6">
-        <h1 className="text-3xl font-bold text-blaze-text">My Dashboard</h1>
+        <h1 className="text-3xl font-bold text-blaze-text">{user?.name ? `${user.name}'s Dashboard` : 'My Dashboard'}</h1>
         <p className="text-blaze-text-secondary">Welcome back, {user?.name}</p>
       </div>
 

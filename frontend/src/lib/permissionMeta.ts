@@ -35,7 +35,7 @@ export const HREF_TO_PAGE_KEY: Record<string, PageKey> = {
   '/matches': 'matches',
   '/team-stats': 'teamStats',
   '/events': 'events',
-  '/events/manual-tagging': 'manualTagging',
+  '/manual-tagging': 'manualTagging',
   '/personal-stats': 'personalStats',
   '/visuals': 'visuals',
   '/videos': 'videos',

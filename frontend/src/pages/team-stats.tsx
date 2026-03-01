@@ -257,8 +257,12 @@ export default function TeamStatsPage() {
         const entry = map.get(e.matchId);
         if (!entry) continue;
         const opponent = opponentByMatch.get(e.matchId) || '';
-        // A goal is an opponent goal if playerName matches the opponent team name
-        if (e.playerName && opponent && e.playerName.toLowerCase() === opponent) {
+        // A goal is an opponent goal if playerName OR team matches the opponent team name
+        const isOpponentGoal = opponent && (
+          (e.playerName && e.playerName.toLowerCase().includes(opponent)) ||
+          (e.team && e.team.toLowerCase().includes(opponent))
+        );
+        if (isOpponentGoal) {
           entry.theirs++;
         } else {
           entry.ours++;
@@ -329,17 +333,53 @@ export default function TeamStatsPage() {
     return { ours: ourSP, theirs: theirSP };
   }, [matchEvents, ourTeamByMatch]);
 
-  const ourShotsOffTarget = ours.shots - ours.shotsOnTarget;
-  const oppShotsOffTarget = theirs.shots - theirs.shotsOnTarget;
+  // Derive shots and fouls from events (so opponent side is populated even
+  // when opponent players are excluded from PlayerStats)
+  const eventDerivedStats = useMemo(() => {
+    let ourShots = 0, oppShots = 0, ourSoT = 0, oppSoT = 0, ourFouls = 0, oppFouls = 0;
+    let ourOffsides = 0, oppOffsides = 0;
+    for (const e of matchEvents) {
+      const ourName = ourTeamByMatch.get(e.matchId);
+      if (!ourName) continue;
+      const isOurs = e.team === ourName || !e.team;
+      if (e.eventType === 'Shot' || e.eventType === 'Goal') {
+        if (isOurs) { ourShots++; } else { oppShots++; }
+        if (e.outcome === 'On Target' || e.outcome === 'Saved' || e.eventType === 'Goal') {
+          if (isOurs) { ourSoT++; } else { oppSoT++; }
+        }
+      }
+      if (e.eventType === 'Foul Committed') {
+        if (isOurs) ourFouls++; else oppFouls++;
+      }
+      if (e.eventType === 'Offside') {
+        if (isOurs) ourOffsides++; else oppOffsides++;
+      }
+    }
+    return { ourShots, oppShots, ourSoT, oppSoT, ourFouls, oppFouls, ourOffsides, oppOffsides };
+  }, [matchEvents, ourTeamByMatch]);
+
+  // Use PlayerStats for our side when available (richer data), event-derived for opponent.
+  // Never mix sources for shots — use the same source for total and on-target to avoid negatives.
+  const usePlayerStatsShots = ours.shots > 0;
+  const finalOurShots = usePlayerStatsShots ? ours.shots : eventDerivedStats.ourShots;
+  const finalOurSoT = usePlayerStatsShots ? ours.shotsOnTarget : eventDerivedStats.ourSoT;
+  const finalOppShots = eventDerivedStats.oppShots;
+  const finalOppSoT = eventDerivedStats.oppSoT;
+  const finalOurFouls = ours.fouls > 0 ? ours.fouls : eventDerivedStats.ourFouls;
+  const finalOppFouls = eventDerivedStats.oppFouls;
+
+  const ourShotsOffTarget = finalOurShots - finalOurSoT;
+  const oppShotsOffTarget = finalOppShots - finalOppSoT;
 
   const metrics: { label: string; ours: string | number; theirs: string | number }[] = [
     { label: 'Goals', ours: ourGoals, theirs: oppGoals },
     { label: 'Possession %', ours: '-', theirs: '-' },
-    { label: 'Total Shots', ours: ours.shots, theirs: theirs.shots },
-    { label: 'Shots on Target', ours: ours.shotsOnTarget, theirs: theirs.shotsOnTarget },
+    { label: 'Total Shots', ours: finalOurShots, theirs: finalOppShots },
+    { label: 'Shots on Target', ours: finalOurSoT, theirs: finalOppSoT },
     { label: 'Shots off Target', ours: ourShotsOffTarget, theirs: oppShotsOffTarget },
     { label: 'Total Passes', ours: '-', theirs: '-' },
-    { label: 'Fouls', ours: ours.fouls, theirs: theirs.fouls },
+    { label: 'Offsides', ours: eventDerivedStats.ourOffsides, theirs: eventDerivedStats.oppOffsides },
+    { label: 'Fouls', ours: finalOurFouls, theirs: finalOppFouls },
     { label: 'Yellow Cards', ours: ourYellows, theirs: oppYellows },
     { label: 'Red Cards', ours: ourReds, theirs: oppReds },
   ];

@@ -1,11 +1,8 @@
-import { useEffect } from 'react';
-import { useRouter } from 'next/router';
 import Link from 'next/link';
-import { useAuth } from '@/contexts/AuthContext';
+import { useRouter } from 'next/router';
 import { ChevronRight } from 'lucide-react';
-import AdminSubNav from './AdminSubNav';
 
-interface AdminLayoutProps {
+interface AdminPageWrapperProps {
   children: React.ReactNode;
   title: string;
   subtitle?: string;
@@ -44,28 +41,7 @@ function Breadcrumb() {
   );
 }
 
-export default function AdminLayout({ children, title, subtitle }: AdminLayoutProps) {
-  const { isAdmin, isLoading } = useAuth();
-  const router = useRouter();
-
-  useEffect(() => {
-    if (!isLoading && !isAdmin) {
-      router.push('/');
-    }
-  }, [isLoading, isAdmin, router]);
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blaze-blue" />
-      </div>
-    );
-  }
-
-  if (!isAdmin) {
-    return null;
-  }
-
+export default function AdminPageWrapper({ children, title, subtitle }: AdminPageWrapperProps) {
   return (
     <div className="max-w-7xl mx-auto">
       <Breadcrumb />
@@ -75,8 +51,7 @@ export default function AdminLayout({ children, title, subtitle }: AdminLayoutPr
           <p className="text-blaze-text-secondary mt-1">{subtitle}</p>
         )}
       </div>
-      <AdminSubNav />
-      <div className="mt-6">{children}</div>
+      <div>{children}</div>
     </div>
   );
 }

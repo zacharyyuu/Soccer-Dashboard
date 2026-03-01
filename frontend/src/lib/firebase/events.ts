@@ -59,8 +59,29 @@ export const eventsService = {
 
   /** Get all events without pagination (for backward compat) */
   async getAllFlat(filters?: Omit<UnifiedEventFilter, 'cursor' | 'limit'>): Promise<UnifiedEvent[]> {
-    const result = await this.getAll({ ...filters, limit: 10000 });
-    return result.events;
+    try {
+      const result = await this.getAll({ ...filters, limit: 10000 });
+      return result.events;
+    } catch (err) {
+      // Fallback: query without orderBy (avoids index issues), sort client-side
+      console.warn('getAllFlat ordered query failed, falling back to unordered:', err);
+      const constraints = [];
+      if (filters?.matchId) constraints.push(where('matchId', '==', filters.matchId));
+      if (filters?.team) constraints.push(where('team', '==', filters.team));
+      if (filters?.playerName) constraints.push(where('playerName', '==', filters.playerName));
+      if (filters?.playerId) constraints.push(where('playerId', '==', filters.playerId));
+      if (filters?.eventType) constraints.push(where('eventType', '==', filters.eventType));
+      if (filters?.source) constraints.push(where('source', '==', filters.source));
+      if (filters?.period) constraints.push(where('period', '==', filters.period));
+      if (filters?.outcome) constraints.push(where('outcome', '==', filters.outcome));
+      if (filters?.isProgressive !== undefined) constraints.push(where('isProgressive', '==', filters.isProgressive));
+      constraints.push(firestoreLimit(10000));
+      const q = query(collection(getDb(), COLLECTION), ...constraints);
+      const snap = await getDocs(q);
+      const events = snap.docs.map(d => ({ id: d.id, ...d.data() } as UnifiedEvent));
+      events.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      return events;
+    }
   },
 
   async getOne(id: string): Promise<UnifiedEvent> {
@@ -146,8 +167,32 @@ export const eventsService = {
     return { created, errors };
   },
 
+  async update(id: string, updates: Partial<Omit<UnifiedEvent, 'id' | 'createdAt'>>): Promise<UnifiedEvent> {
+    const ref = doc(getDb(), COLLECTION, id);
+    const data = { ...updates, updatedAt: new Date().toISOString() };
+    await updateDoc(ref, data);
+    const snap = await getDoc(ref);
+    return { id: snap.id, ...snap.data() } as UnifiedEvent;
+  },
+
   async delete(id: string): Promise<void> {
     await deleteDoc(doc(getDb(), COLLECTION, id));
+  },
+
+  /** Delete all events for a specific match */
+  async deleteByMatch(matchId: string): Promise<{ deleted: number }> {
+    const q = query(collection(getDb(), COLLECTION), where('matchId', '==', matchId));
+    const snap = await getDocs(q);
+    let deleted = 0;
+
+    for (let i = 0; i < snap.docs.length; i += 20) {
+      const batch = writeBatch(getDb());
+      snap.docs.slice(i, i + 20).forEach(d => batch.delete(d.ref));
+      await batch.commit();
+      deleted += Math.min(20, snap.docs.length - i);
+    }
+
+    return { deleted };
   },
 
   /** Delete all events (admin operation) */
@@ -165,30 +210,29 @@ export const eventsService = {
     return { deleted };
   },
 
-  /** Compute event statistics */
+  /** Compute event statistics — computes from getAllFlat to avoid separate query issues */
   async getStats(filters?: { matchId?: string; team?: string }): Promise<UnifiedEventStats> {
-    const constraints = [];
-    if (filters?.matchId) constraints.push(where('matchId', '==', filters.matchId));
-    if (filters?.team) constraints.push(where('team', '==', filters.team));
+    // Reuse getAllFlat (with its fallback logic) instead of a separate unbounded query
+    const flatFilters: Omit<UnifiedEventFilter, 'cursor' | 'limit'> = {};
+    if (filters?.matchId) flatFilters.matchId = filters.matchId;
+    if (filters?.team) flatFilters.team = filters.team;
 
-    const q = query(collection(getDb(), COLLECTION), ...constraints);
-    const snap = await getDocs(q);
+    const events = await this.getAllFlat(flatFilters);
 
     const stats: UnifiedEventStats = {
-      totalEvents: snap.size,
+      totalEvents: events.length,
       eventsByType: {},
       eventsByTeam: {},
       eventsBySource: {},
       eventsByOutcome: {},
     };
 
-    snap.docs.forEach(d => {
-      const data = d.data();
-      stats.eventsByType[data.eventType] = (stats.eventsByType[data.eventType] || 0) + 1;
-      stats.eventsByTeam[data.team] = (stats.eventsByTeam[data.team] || 0) + 1;
-      stats.eventsBySource[data.source] = (stats.eventsBySource[data.source] || 0) + 1;
-      if (data.outcome) {
-        stats.eventsByOutcome[data.outcome] = (stats.eventsByOutcome[data.outcome] || 0) + 1;
+    events.forEach(e => {
+      stats.eventsByType[e.eventType] = (stats.eventsByType[e.eventType] || 0) + 1;
+      stats.eventsByTeam[e.team] = (stats.eventsByTeam[e.team] || 0) + 1;
+      stats.eventsBySource[e.source] = (stats.eventsBySource[e.source] || 0) + 1;
+      if (e.outcome) {
+        stats.eventsByOutcome[e.outcome] = (stats.eventsByOutcome[e.outcome] || 0) + 1;
       }
     });
 

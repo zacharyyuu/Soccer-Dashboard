@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import AdminLayout from '@/components/admin/AdminLayout';
+import AdminPageWrapper from '@/components/admin/AdminPageWrapper';
 import DataTable from '@/components/admin/DataTable';
 import ConfirmModal from '@/components/admin/ConfirmModal';
 import type { Column } from '@/components/admin/DataTable';
@@ -267,7 +267,7 @@ export default function FixturesPage() {
   ];
 
   return (
-    <AdminLayout title="Fixtures" subtitle="Manage scheduled matches and results">
+    <AdminPageWrapper title="Fixtures" subtitle="Manage scheduled matches and results">
       <div className="space-y-6">
         {/* Filter bar + Create button */}
         <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-end justify-between">
@@ -551,6 +551,6 @@ export default function FixturesPage() {
         variant="danger"
         loading={deleting}
       />
-    </AdminLayout>
+    </AdminPageWrapper>
   );
 }

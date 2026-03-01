@@ -98,6 +98,7 @@ export default function VisualsPage() {
   const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [showPlayerDropdown, setShowPlayerDropdown] = useState(false);
   const [hoveredEvent, setHoveredEvent] = useState<UnifiedEvent | null>(null);
   const playerDropdownRef = useRef<HTMLDivElement>(null);
@@ -155,20 +156,33 @@ export default function VisualsPage() {
 
   async function fetchData() {
     try {
-      const [posData, playersData, matchesData, eventsData, statsData] = await Promise.all([
+      setFetchError(null);
+      // Use allSettled so one failure doesn't prevent other data from loading
+      const [posResult, playersResult, matchesResult, eventsResult, statsResult] = await Promise.allSettled([
         positionsAPI.getAll(),
         playersAPI.getAll(),
         matchesAPI.getAll(),
         unifiedEventsAPI.getAllFlat(),
         unifiedEventsAPI.getStats(),
       ]);
-      setPositions(posData);
-      setPlayers(playersData);
-      setMatches(matchesData);
-      setUnifiedEvents(eventsData);
-      setEventStats(statsData);
+      const errors: string[] = [];
+      if (posResult.status === 'fulfilled') setPositions(posResult.value);
+      else errors.push(`Positions: ${posResult.reason}`);
+      if (playersResult.status === 'fulfilled') setPlayers(playersResult.value);
+      else errors.push(`Players: ${playersResult.reason}`);
+      if (matchesResult.status === 'fulfilled') setMatches(matchesResult.value);
+      else errors.push(`Matches: ${matchesResult.reason}`);
+      if (eventsResult.status === 'fulfilled') setUnifiedEvents(eventsResult.value);
+      else errors.push(`Events: ${eventsResult.reason}`);
+      if (statsResult.status === 'fulfilled') setEventStats(statsResult.value);
+      else errors.push(`Stats: ${statsResult.reason}`);
+      if (errors.length > 0) {
+        setFetchError(errors.join(' | '));
+        errors.forEach(e => console.error('Fetch error:', e));
+      }
     } catch (error) {
       console.error('Failed to fetch data:', error);
+      setFetchError(String(error));
     } finally {
       setLoading(false);
     }
@@ -179,12 +193,14 @@ export default function VisualsPage() {
       const filters: { matchId?: string } = {};
       if (selectedMatch) filters.matchId = selectedMatch;
       const statsFilters = selectedMatch ? { matchId: selectedMatch } : undefined;
-      const [eventsData, statsData] = await Promise.all([
+      const [eventsResult, statsResult] = await Promise.allSettled([
         unifiedEventsAPI.getAllFlat(filters),
         unifiedEventsAPI.getStats(statsFilters),
       ]);
-      setUnifiedEvents(eventsData);
-      setEventStats(statsData);
+      if (eventsResult.status === 'fulfilled') setUnifiedEvents(eventsResult.value);
+      else console.error('Failed to fetch events:', eventsResult.reason);
+      if (statsResult.status === 'fulfilled') setEventStats(statsResult.value);
+      else console.error('Failed to fetch stats:', statsResult.reason);
     } catch (error) {
       console.error('Failed to fetch events:', error);
     }
@@ -606,7 +622,7 @@ export default function VisualsPage() {
 
       // Color by type
       const isPass = action.eventType === 'Pass';
-      const isCarry = action.eventType === 'Carry';
+      const isCarry = action.eventType === 'Carry' || action.eventType === 'Dribble';
       let color = '#22c55e';
       if (isCarry) color = '#f59e0b';
 
@@ -802,6 +818,11 @@ export default function VisualsPage() {
 
   return (
     <div className="max-w-6xl mx-auto">
+      {fetchError && (
+        <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-sm text-red-400">
+          <strong>Data load error:</strong> {fetchError}
+        </div>
+      )}
       <div className="flex justify-between items-center mb-6">
         <div>
           <h1 className="text-3xl font-bold text-blaze-text">Visuals</h1>
