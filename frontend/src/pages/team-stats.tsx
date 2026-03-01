@@ -358,14 +358,13 @@ export default function TeamStatsPage() {
     return { ourShots, oppShots, ourSoT, oppSoT, ourFouls, oppFouls, ourOffsides, oppOffsides };
   }, [matchEvents, ourTeamByMatch]);
 
-  // Use PlayerStats for our side when available (richer data), event-derived for opponent.
-  // Never mix sources for shots — use the same source for total and on-target to avoid negatives.
-  const usePlayerStatsShots = ours.shots > 0;
-  const finalOurShots = usePlayerStatsShots ? ours.shots : eventDerivedStats.ourShots;
-  const finalOurSoT = usePlayerStatsShots ? ours.shotsOnTarget : eventDerivedStats.ourSoT;
+  // Always use event-derived stats for team comparison (shots, fouls).
+  // PlayerStats can go stale after re-imports; events are always current.
+  const finalOurShots = eventDerivedStats.ourShots;
+  const finalOurSoT = eventDerivedStats.ourSoT;
   const finalOppShots = eventDerivedStats.oppShots;
   const finalOppSoT = eventDerivedStats.oppSoT;
-  const finalOurFouls = ours.fouls > 0 ? ours.fouls : eventDerivedStats.ourFouls;
+  const finalOurFouls = eventDerivedStats.ourFouls;
   const finalOppFouls = eventDerivedStats.oppFouls;
 
   const ourShotsOffTarget = finalOurShots - finalOurSoT;
