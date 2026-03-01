@@ -559,7 +559,7 @@ export interface LeagueStandingCreate {
 }
 
 // --- Videos ---
-export type VideoStatus = 'pending' | 'processing' | 'ready' | 'failed';
+export type VideoStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'linked' | 'downloading';
 export type HighlightType = 'match' | 'player' | 'custom';
 
 export interface FirestoreMatchVideo {
@@ -571,6 +571,9 @@ export interface FirestoreMatchVideo {
   thumbnailPath: string | null;
   uploadedBy: string;
   status: VideoStatus;
+  youtubeUrl: string | null;
+  youtubeVideoId: string | null;
+  backendStreamUrl?: string | null;
   createdAt: string;
 }
 
@@ -681,7 +684,7 @@ export interface SharedHighlight {
 
 // --- Upload Progress ---
 export interface UploadProgress {
-  phase: 'initializing' | 'uploading' | 'processing' | 'complete' | 'error';
+  phase: 'initializing' | 'uploading' | 'compressing' | 'processing' | 'complete' | 'error';
   progress: number;
   message: string;
 }

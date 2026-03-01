@@ -47,18 +47,66 @@ def _init_firebase():
         _firebase_app = False
 
 
+def _verify_firebase_jwt_manually(token: str) -> Optional[dict]:
+    """Verify a Firebase ID token using Google's public keys (no service account needed)."""
+    try:
+        import jwt
+        import requests as _requests
+
+        project_id = os.environ.get("FIREBASE_PROJECT_ID")
+        if not project_id:
+            print("[AUTH DEBUG] Manual JWT: no FIREBASE_PROJECT_ID")
+            return None
+
+        # Fetch Google's public keys for Firebase
+        certs_url = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+        certs_resp = _requests.get(certs_url, timeout=10)
+        certs = certs_resp.json()
+
+        # Decode the header to get the key ID
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        print(f"[AUTH DEBUG] Manual JWT: kid={kid}, available_kids={list(certs.keys())}")
+        if not kid or kid not in certs:
+            print(f"[AUTH DEBUG] Manual JWT: kid not found in certs")
+            return None
+
+        # Extract RSA public key from X.509 certificate
+        from cryptography.x509 import load_pem_x509_certificate
+        cert_obj = load_pem_x509_certificate(certs[kid].encode())
+        public_key = cert_obj.public_key()
+
+        decoded = jwt.decode(
+            token,
+            public_key,
+            algorithms=["RS256"],
+            audience=project_id,
+            issuer=f"https://securetoken.google.com/{project_id}",
+        )
+        print(f"[AUTH DEBUG] Manual JWT verified OK: uid={decoded.get('user_id')}")
+        return decoded
+    except Exception as e:
+        print(f"[AUTH DEBUG] Manual JWT failed: {type(e).__name__}: {e}")
+        return None
+
+
 def verify_firebase_token(token: str) -> Optional[dict]:
     """Verify a Firebase ID token and return the decoded claims, or None."""
     _init_firebase()
     if _firebase_app is False:
-        return None
+        print(f"[AUTH DEBUG] _firebase_app is False, trying manual JWT")
+        return _verify_firebase_jwt_manually(token)
 
     try:
         from firebase_admin import auth as firebase_auth
         decoded = firebase_auth.verify_id_token(token)
+        print(f"[AUTH DEBUG] Admin SDK verified OK: uid={decoded.get('uid')}")
         return decoded
-    except Exception:
-        return None
+    except Exception as e:
+        print(f"[AUTH DEBUG] Admin SDK failed: {type(e).__name__}: {e}")
+        result = _verify_firebase_jwt_manually(token)
+        print(f"[AUTH DEBUG] Manual JWT result: {result is not None}")
+        return result
 
 
 def generate_access_code() -> str:

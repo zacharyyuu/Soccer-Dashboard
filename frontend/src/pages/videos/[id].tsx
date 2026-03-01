@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import Layout from '@/components/Layout';
-import { videosAPI, clipsAPI, playersAPI, MatchVideo, VideoClip, Player } from '@/lib/api';
+import { videosAPI, clipsAPI, playersAPI, videoUploadAPI, MatchVideo, VideoClip, Player } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
+import YouTubePlayer, { type YouTubePlayerRef } from '@/components/YouTubePlayer';
 
 const EVENT_TYPES = ['Goal', 'Shot', 'Assist', 'Pass', 'Tackle', 'Save', 'Foul', 'Other'];
 
@@ -63,6 +64,10 @@ export default function VideoEditorPage() {
   const [playingClip, setPlayingClip] = useState<VideoClip | null>(null);
   const playingClipRef = useRef<VideoClip | null>(null); // Ref for immediate access in event handlers
 
+  // YouTube player ref
+  const youtubePlayerRef = useRef<YouTubePlayerRef>(null);
+  const [youtubeDownloading, setYoutubeDownloading] = useState(false);
+
   // Stream URL loaded asynchronously
   const [streamUrl, setStreamUrl] = useState<string>('');
 
@@ -76,12 +81,16 @@ export default function VideoEditorPage() {
     }
   }, [id]);
 
-  // Load stream URL when video is available
+  // Load stream URL when video is available (skip for YouTube-only)
   useEffect(() => {
     if (video) {
-      videosAPI.getStreamUrl(video.id)
-        .then(url => setStreamUrl(url))
-        .catch(err => console.error('Error loading stream URL:', err));
+      if (video.youtubeVideoId && !video.storagePath && !video.backendStreamUrl) {
+        setStreamUrl('');
+      } else {
+        videosAPI.getStreamUrl(video.id)
+          .then(url => setStreamUrl(url))
+          .catch(err => console.error('Error loading stream URL:', err));
+      }
     }
   }, [video]);
 
@@ -145,7 +154,10 @@ export default function VideoEditorPage() {
   }
 
   function handleSeek(time: number) {
-    if (videoRef.current) {
+    if (video?.youtubeVideoId && youtubePlayerRef.current) {
+      youtubePlayerRef.current.seekTo(time);
+      setCurrentTime(time);
+    } else if (videoRef.current) {
       videoRef.current.currentTime = time;
       setCurrentTime(time);
     }
@@ -232,9 +244,49 @@ export default function VideoEditorPage() {
     setClipEndTime('0:10');
   }
 
+  /** Download YouTube video so clips can be extracted. */
+  async function ensureVideoDownloaded(): Promise<boolean> {
+    if (!video?.youtubeVideoId) return true;
+    // Already has a file (Firebase Storage or backend)
+    if (video.storagePath || video.backendStreamUrl) return true;
+    if (!video.youtubeUrl) return false;
+    setYoutubeDownloading(true);
+    try {
+      // Backend downloads + compresses → stores permanently
+      const result = await videoUploadAPI.downloadYouTube({
+        youtube_url: video.youtubeUrl,
+        video_doc_id: video.id,
+        quality: 'medium',
+      });
+      // Update Firestore doc with backend stream URL
+      const { updateDoc: _updateDoc, doc: _doc } = await import('firebase/firestore');
+      const { getDb } = await import('@/lib/firebase');
+      await _updateDoc(_doc(getDb(), 'match_videos', video.id), {
+        backendStreamUrl: result.stream_url,
+        duration: result.duration,
+        status: 'ready',
+      });
+      // Refresh
+      await fetchData();
+      return true;
+    } catch (error) {
+      console.error('YouTube download failed:', error);
+      alert('Failed to download YouTube video: ' + (error as Error).message);
+      return false;
+    } finally {
+      setYoutubeDownloading(false);
+    }
+  }
+
   async function handleCreateClip(e: React.FormEvent) {
     e.preventDefault();
     if (!video) return;
+
+    // Download YouTube video first if needed
+    if (video.youtubeVideoId && !video.storagePath && !video.backendStreamUrl) {
+      const ok = await ensureVideoDownloaded();
+      if (!ok) return;
+    }
 
     const startSec = parseTime(clipStartTime);
     const endSec = parseTime(clipEndTime);
@@ -246,7 +298,7 @@ export default function VideoEditorPage() {
 
     try {
       setCreating(true);
-      await clipsAPI.create({
+      const clip = await clipsAPI.create({
         videoId: video.id,
         title: clipTitle,
         startTime: startSec,
@@ -254,6 +306,25 @@ export default function VideoEditorPage() {
         playerName: clipPlayerName || undefined,
         eventType: clipEventType || undefined,
       });
+      // Trigger FFmpeg extraction on the backend (fire and forget)
+      const sourceUrl = await videosAPI.getStreamUrl(video.id).catch(() => null);
+      if (sourceUrl || video.id) {
+        (async () => {
+          try {
+            const result = await videoUploadAPI.extractClipFirebase({
+              video_doc_id: video.id,
+              source_url: sourceUrl || undefined,
+              start_time: startSec,
+              end_time: endSec,
+            });
+            const blob = await videoUploadAPI.fetchTempFile(result.temp_id);
+            await clipsAPI.uploadProcessedClip(clip.id, video.id, blob);
+            videoUploadAPI.cleanupTempFile(result.temp_id).catch(() => {});
+          } catch (err) {
+            console.error(`Clip extraction failed for ${clip.id}:`, err);
+          }
+        })();
+      }
       setShowClipModal(false);
       clearSelection();
       await fetchData();
@@ -335,7 +406,7 @@ export default function VideoEditorPage() {
 
     try {
       setCreating(true);
-      await clipsAPI.create({
+      const clip = await clipsAPI.create({
         videoId: video.id,
         title: `${event.eventType} - ${event.player} (${event.mins}')`,
         startTime: startTime,
@@ -343,6 +414,25 @@ export default function VideoEditorPage() {
         playerName: event.player,
         eventType: event.eventType,
       });
+      // Trigger FFmpeg extraction on the backend (fire and forget)
+      const sourceUrl = await videosAPI.getStreamUrl(video.id).catch(() => null);
+      if (sourceUrl || video.id) {
+        (async () => {
+          try {
+            const result = await videoUploadAPI.extractClipFirebase({
+              video_doc_id: video.id,
+              source_url: sourceUrl || undefined,
+              start_time: startTime,
+              end_time: endTime,
+            });
+            const blob = await videoUploadAPI.fetchTempFile(result.temp_id);
+            await clipsAPI.uploadProcessedClip(clip.id, video.id, blob);
+            videoUploadAPI.cleanupTempFile(result.temp_id).catch(() => {});
+          } catch (err) {
+            console.error(`Clip extraction failed for ${clip.id}:`, err);
+          }
+        })();
+      }
       // Remove from imported list
       setImportedEvents(prev => prev.filter(e => e.id !== event.id));
       await fetchData();
@@ -399,19 +489,41 @@ export default function VideoEditorPage() {
           <div className="lg:col-span-2 space-y-4">
             {/* Video */}
             <div className="bg-black rounded-lg overflow-hidden">
-              <video
-                ref={videoRef}
-                src={streamUrl || undefined}
-                className="w-full aspect-video"
-                onTimeUpdate={handleTimeUpdate}
-                onLoadedMetadata={handleLoadedMetadata}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                onError={(e) => console.error('Video error:', e)}
-                onWaiting={() => console.log('Video buffering...')}
-                onCanPlay={() => console.log('Video can play')}
-                controls
-              />
+              {youtubeDownloading ? (
+                <div className="w-full aspect-video flex flex-col items-center justify-center text-white">
+                  <svg className="w-8 h-8 animate-spin mb-3" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                  </svg>
+                  <p className="text-sm">Downloading YouTube video...</p>
+                  <p className="text-xs text-gray-400 mt-1">This may take a few minutes</p>
+                </div>
+              ) : video.youtubeVideoId && !streamUrl ? (
+                <YouTubePlayer
+                  ref={youtubePlayerRef}
+                  videoId={video.youtubeVideoId}
+                  className="w-full aspect-video"
+                  onTimeUpdate={(time) => setCurrentTime(time)}
+                  onReady={() => {
+                    const dur = youtubePlayerRef.current?.getDuration();
+                    if (dur) setDuration(dur);
+                  }}
+                />
+              ) : (
+                <video
+                  ref={videoRef}
+                  src={streamUrl || undefined}
+                  className="w-full aspect-video"
+                  onTimeUpdate={handleTimeUpdate}
+                  onLoadedMetadata={handleLoadedMetadata}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={() => setIsPlaying(false)}
+                  onError={(e) => console.error('Video error:', e)}
+                  onWaiting={() => console.log('Video buffering...')}
+                  onCanPlay={() => console.log('Video can play')}
+                  controls
+                />
+              )}
             </div>
 
             {/* Timeline with selection */}

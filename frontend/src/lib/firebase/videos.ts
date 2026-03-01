@@ -30,6 +30,8 @@ export const videosService = {
       thumbnailPath: null,
       uploadedBy,
       status: 'pending',
+      youtubeUrl: null,
+      youtubeVideoId: null,
       createdAt: now,
     };
     const docRef = await addDoc(collection(getDb(), COLLECTION), docData);
@@ -74,6 +76,32 @@ export const videosService = {
     });
   },
 
+  /** Create a Firestore doc for a YouTube video (no file upload). */
+  async linkYouTube(
+    youtubeUrl: string,
+    youtubeVideoId: string,
+    title: string,
+    matchId: string | undefined,
+    uploadedBy: string,
+  ): Promise<MatchVideo> {
+    const now = new Date().toISOString();
+    const docData: FirestoreMatchVideo = {
+      matchId: matchId || null,
+      title,
+      filename: '',
+      storagePath: '',
+      duration: null,
+      thumbnailPath: null,
+      uploadedBy,
+      status: 'linked',
+      youtubeUrl,
+      youtubeVideoId,
+      createdAt: now,
+    };
+    const docRef = await addDoc(collection(getDb(), COLLECTION), docData);
+    return { id: docRef.id, ...docData };
+  },
+
   async getAll(matchId?: string): Promise<MatchVideo[]> {
     let q;
     if (matchId) {
@@ -91,10 +119,23 @@ export const videosService = {
     return { id: snap.id, ...snap.data() } as MatchVideo;
   },
 
-  /** Get download/stream URL from Storage */
+  /** Get download/stream URL — from Firebase Storage or backend */
   async getStreamUrl(id: string): Promise<string> {
     const video = await this.getOne(id);
-    if (!video.storagePath) throw new Error('No storage path');
+    // YouTube-downloaded videos are stored on the backend
+    if (video.backendStreamUrl) {
+      const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      // backendStreamUrl is a relative path like "/api/videos/firebase/stream/..."
+      return video.backendStreamUrl.startsWith('http')
+        ? video.backendStreamUrl
+        : `${API_BASE}${video.backendStreamUrl}`;
+    }
+    if (!video.storagePath) {
+      if (video.youtubeVideoId) {
+        throw new Error('YouTube video — use embed player instead');
+      }
+      throw new Error('No storage path');
+    }
     return getDownloadURL(ref(getStorage(), video.storagePath));
   },
 
@@ -103,6 +144,49 @@ export const videosService = {
     const video = await this.getOne(id);
     if (!video.thumbnailPath) return null;
     return getDownloadURL(ref(getStorage(), video.thumbnailPath));
+  },
+
+  /** Upload a Blob to Firebase Storage and update the Firestore video doc. */
+  async uploadProcessedVideo(
+    videoId: string,
+    blob: Blob,
+    matchId: string | null,
+    duration: number | null,
+    onProgress?: (pct: number) => void,
+  ): Promise<MatchVideo> {
+    const storagePath = `videos/${matchId || 'youtube'}/${videoId}/video.mp4`;
+    const storageRef = ref(getStorage(), storagePath);
+
+    console.log('[uploadProcessedVideo] Starting upload:', storagePath, 'size:', blob.size);
+
+    await new Promise<void>((resolve, reject) => {
+      const uploadTask = uploadBytesResumable(storageRef, blob);
+      uploadTask.on('state_changed',
+        (snapshot) => {
+          const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+          console.log(`[uploadProcessedVideo] Upload progress: ${pct}%`);
+          onProgress?.(pct);
+        },
+        (error) => {
+          console.error('[uploadProcessedVideo] Upload failed:', error.code, error.message);
+          reject(error);
+        },
+        () => {
+          console.log('[uploadProcessedVideo] Upload complete');
+          resolve();
+        },
+      );
+    });
+
+    console.log('[uploadProcessedVideo] Updating Firestore doc...');
+    await updateDoc(doc(getDb(), COLLECTION, videoId), {
+      storagePath,
+      duration,
+      status: 'ready',
+    });
+
+    const snap = await getDoc(doc(getDb(), COLLECTION, videoId));
+    return { id: snap.id, ...snap.data() } as MatchVideo;
   },
 
   async delete(id: string): Promise<void> {

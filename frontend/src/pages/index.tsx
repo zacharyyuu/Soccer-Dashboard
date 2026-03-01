@@ -154,22 +154,26 @@ export default function HomePage() {
     matches: Set<string>;
   }>();
 
-  allStats.forEach(stat => {
-    const existing = playerStatsMap.get(stat.playerId) || {
-      goals: 0, assists: 0, passesCompleted: 0, passesAttempted: 0,
-      tackles: 0, tacklesWon: 0, xg: 0, minutes: 0, matches: new Set<string>()
-    };
-    existing.goals += stat.goals;
-    existing.assists += stat.assists;
-    existing.passesCompleted += stat.passesCompleted;
-    existing.passesAttempted += stat.passesAttempted;
-    existing.tackles += stat.tackles;
-    existing.tacklesWon += stat.tacklesWon;
-    existing.xg += stat.xg || 0;
-    existing.minutes += stat.minutesPlayed;
-    existing.matches.add(stat.matchId);
-    playerStatsMap.set(stat.playerId, existing);
-  });
+  // Only aggregate full-match stats (half === null) to avoid double-counting
+  // per-half breakdowns
+  allStats
+    .filter(stat => stat.half === null || stat.half === undefined)
+    .forEach(stat => {
+      const existing = playerStatsMap.get(stat.playerId) || {
+        goals: 0, assists: 0, passesCompleted: 0, passesAttempted: 0,
+        tackles: 0, tacklesWon: 0, xg: 0, minutes: 0, matches: new Set<string>()
+      };
+      existing.goals += stat.goals;
+      existing.assists += stat.assists;
+      existing.passesCompleted += stat.passesCompleted;
+      existing.passesAttempted += stat.passesAttempted;
+      existing.tackles += stat.tackles;
+      existing.tacklesWon += stat.tacklesWon;
+      existing.xg += stat.xg || 0;
+      existing.minutes += stat.minutesPlayed;
+      existing.matches.add(stat.matchId);
+      playerStatsMap.set(stat.playerId, existing);
+    });
 
   const playersWithStats = players.map(player => {
     const stats = playerStatsMap.get(player.id);
@@ -988,7 +992,10 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
   }
 
   const currentPlayer = user?.playerId ? players.find(p => p.id === user.playerId) : null;
-  const myStats = user?.playerId ? allStats.filter(s => s.playerId === user.playerId) : [];
+  // Only full-match stats (half === null) to avoid double-counting per-half breakdowns
+  const myStats = user?.playerId
+    ? allStats.filter(s => s.playerId === user.playerId && (s.half === null || s.half === undefined))
+    : [];
 
   // Get unique teams from matches
   const teams = Array.from(new Set(matches.map(m => m.team)));

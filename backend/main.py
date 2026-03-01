@@ -3,6 +3,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from typing import Optional
 import os
+from pathlib import Path
+
+# Auto-load Firebase env vars from frontend .env.local if not already set
+_frontend_env = Path(__file__).resolve().parent.parent / "frontend" / ".env.local"
+if _frontend_env.exists():
+    for line in _frontend_env.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        # Map frontend Firebase vars to backend equivalents
+        if key == "NEXT_PUBLIC_FIREBASE_PROJECT_ID" and not os.environ.get("FIREBASE_PROJECT_ID"):
+            os.environ["FIREBASE_PROJECT_ID"] = value
+        elif key == "NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET" and not os.environ.get("FIREBASE_STORAGE_BUCKET"):
+            os.environ["FIREBASE_STORAGE_BUCKET"] = value
 
 from database import engine, get_db, Base
 import models

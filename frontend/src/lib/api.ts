@@ -192,6 +192,123 @@ export const videoProcessingAPI = {
 };
 
 // =============================================================================
+// VIDEO UPLOAD API (chunked upload → server-side compression → Firebase Storage)
+// =============================================================================
+
+export const videoUploadAPI = {
+  /** Initialise a chunked upload session on the backend. */
+  initUpload: (data: {
+    filename: string;
+    file_size: number;
+    match_id: string;
+    title: string;
+    quality?: string;
+    total_chunks: number;
+  }) =>
+    fetchAPI<{ upload_id: string }>('/api/videos/firebase/upload/init', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  /** Upload a single binary chunk (multipart/form-data). */
+  uploadChunk: async (uploadId: string, chunkIndex: number, chunk: Blob) => {
+    const token = await getAuthToken();
+    const formData = new FormData();
+    formData.append('upload_id', uploadId);
+    formData.append('chunk_index', String(chunkIndex));
+    formData.append('chunk', chunk, 'chunk.bin');
+
+    const res = await fetch(`${API_BASE}/api/videos/firebase/upload/chunk`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Chunk upload failed' }));
+      throw new Error(err.detail);
+    }
+    return res.json() as Promise<{
+      chunks_received: number;
+      total_chunks: number;
+    }>;
+  },
+
+  /** Tell the server to assemble, compress, and upload to Firebase Storage. */
+  completeUpload: (uploadId: string) =>
+    fetchAPI<{
+      id: string;
+      matchId: string;
+      title: string;
+      filename: string;
+      storagePath: string;
+      duration: number | null;
+      thumbnailPath: string | null;
+      status: string;
+      compression: { original_size?: number; compressed_size?: number; compression_ratio?: number };
+    }>('/api/videos/firebase/upload/complete', {
+      method: 'POST',
+      body: JSON.stringify({ upload_id: uploadId }),
+    }),
+
+  /** Cancel an in-progress upload. */
+  cancelUpload: (uploadId: string) =>
+    fetchAPI<{ message: string }>(`/api/videos/firebase/upload/${uploadId}`, {
+      method: 'DELETE',
+    }),
+
+  /** Download a YouTube video, compress it, and store on backend. Returns stream URL. */
+  downloadYouTube: (data: {
+    youtube_url: string;
+    video_doc_id: string;
+    quality?: string;
+  }) =>
+    fetchAPI<{
+      video_doc_id: string;
+      duration: number | null;
+      compression: { original_size?: number; compressed_size?: number; compression_ratio?: number };
+      file_size: number;
+      stream_url: string;
+    }>('/api/videos/firebase/youtube-download', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  /** Fetch a temp-processed file from the backend as a Blob (for clips). */
+  fetchTempFile: async (tempId: string): Promise<Blob> => {
+    const token = await getAuthToken();
+    const res = await fetch(`${API_BASE}/api/videos/firebase/temp-download/${tempId}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('Failed to fetch processed file');
+    return res.blob();
+  },
+
+  /** Clean up a temp file on the backend. */
+  cleanupTempFile: (tempId: string) =>
+    fetchAPI<{ message: string }>(`/api/videos/firebase/temp-download/${tempId}`, {
+      method: 'DELETE',
+    }),
+
+  /** Extract a clip from a video via FFmpeg. Returns temp_id for the clip blob. */
+  extractClipFirebase: (data: {
+    video_doc_id: string;
+    source_url?: string;
+    start_time: number;
+    end_time: number;
+  }) =>
+    fetchAPI<{
+      temp_id: string;
+      file_size: number;
+    }>('/api/videos/firebase/extract-clip', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  /** Get the base API URL (for constructing stream URLs). */
+  getBaseUrl: () => API_BASE,
+};
+
+// =============================================================================
 // LEGACY AUTH API (access code fallback)
 // =============================================================================
 

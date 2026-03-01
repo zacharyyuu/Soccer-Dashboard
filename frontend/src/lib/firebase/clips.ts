@@ -2,7 +2,7 @@ import {
   collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc,
   query, where, orderBy,
 } from 'firebase/firestore';
-import { ref, getDownloadURL, deleteObject } from 'firebase/storage';
+import { ref, getDownloadURL, deleteObject, uploadBytesResumable } from 'firebase/storage';
 import { getDb, getStorage } from '../firebase';
 import type { VideoClip, VideoClipCreate, FirestoreVideoClip, ShareResponse } from './types';
 
@@ -36,6 +36,30 @@ export const clipsService = {
     };
     const docRef = await addDoc(collection(getDb(), COLLECTION), docData);
     return { id: docRef.id, ...docData };
+  },
+
+  /** Upload a processed clip Blob to Firebase Storage and update the clip doc. */
+  async uploadProcessedClip(
+    clipId: string,
+    _videoId: string,
+    blob: Blob,
+  ): Promise<void> {
+    // Storage rules expect: clips/{clipId}/{filename} (2 segments)
+    const storagePath = `clips/${clipId}/clip.mp4`;
+    const storageRef = ref(getStorage(), storagePath);
+
+    await new Promise<void>((resolve, reject) => {
+      const uploadTask = uploadBytesResumable(storageRef, blob);
+      uploadTask.on('state_changed', null,
+        (error) => reject(error),
+        () => resolve(),
+      );
+    });
+
+    await updateDoc(doc(getDb(), COLLECTION, clipId), {
+      storagePath,
+      status: 'ready',
+    });
   },
 
   async getAll(filters?: {

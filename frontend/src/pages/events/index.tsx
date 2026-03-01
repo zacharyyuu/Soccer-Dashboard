@@ -1,9 +1,11 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useRouter } from 'next/router';
-import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, AlertTriangle, FileText, Loader2, Database, BarChart3, Plus, ChevronDown, ChevronUp, Star, Eye, Pencil } from 'lucide-react';
-import { matchesAPI, chatAPI, videosAPI, clipsAPI, highlightsAPI, unifiedEventsAPI, pipelineAPI, videoProcessingAPI, statsAPI, playersAPI, Match, MatchCreate, UnifiedEvent, UnifiedEventCreate, Conversation, ParticipantInfo, MatchVideo, VideoClip, Highlight, ImportResult, SourceFormat, isProgressiveAction, Player, PlayerStatsCreate, UploadProgress } from '@/lib/api';
+import { Upload, Filter, Trash2, MapPin, Play, Video, MessageCircle, X, Check, Square, CheckSquare, Share2, Film, Scissors, AlertTriangle, FileText, Loader2, Database, BarChart3, Plus, ChevronDown, ChevronUp, Star, Eye, Pencil, Link as LinkIcon } from 'lucide-react';
+import { matchesAPI, chatAPI, videosAPI, clipsAPI, highlightsAPI, unifiedEventsAPI, pipelineAPI, videoProcessingAPI, videoUploadAPI, statsAPI, playersAPI, Match, MatchCreate, UnifiedEvent, UnifiedEventCreate, Conversation, ParticipantInfo, MatchVideo, VideoClip, Highlight, ImportResult, SourceFormat, isProgressiveAction, Player, PlayerStatsCreate, UploadProgress } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { resolvePlayer, normalizePlayerName, isJunkName } from '@/lib/playerUtils';
+import { extractYouTubeVideoId, isYouTubeUrl } from '@/lib/youtubeUtils';
+import YouTubePlayer, { type YouTubePlayerRef } from '@/components/YouTubePlayer';
 
 // WhatsApp icon component
 function WhatsAppIcon({ className }: { className?: string }) {
@@ -89,8 +91,12 @@ export default function EventsPage() {
   const [videoUploading, setVideoUploading] = useState(false);
   const [videoUploadProgress, setVideoUploadProgress] = useState<UploadProgress | null>(null);
   const [videoPanelOpen, setVideoPanelOpen] = useState(true);
+  const [videoQuality, setVideoQuality] = useState<'high' | 'medium' | 'low'>('medium');
   const videoPlayerRef = useRef<HTMLVideoElement>(null);
   const videoFileInputRef = useRef<HTMLInputElement>(null);
+  const [youtubeUrlInput, setYoutubeUrlInput] = useState('');
+  const youtubePlayerRef = useRef<YouTubePlayerRef>(null);
+  const [youtubeDownloading, setYoutubeDownloading] = useState(false);
 
   // Clip Action modal state (shown after clip creation)
   const [showClipActionModal, setShowClipActionModal] = useState(false);
@@ -119,10 +125,14 @@ export default function EventsPage() {
       const found = videos.find(v => v.matchId === filters.matchId);
       if (found) {
         setMatchVideo(found);
-        // Load stream URL
-        videosAPI.getStreamUrl(found.id).then(url => {
-          setVideoStreamUrl(url);
-        }).catch(() => setVideoStreamUrl(null));
+        // YouTube-only videos (not yet downloaded) don't have a stream URL — use embed instead
+        if (found.youtubeVideoId && !found.storagePath && !found.backendStreamUrl) {
+          setVideoStreamUrl(null);
+        } else {
+          videosAPI.getStreamUrl(found.id).then(url => {
+            setVideoStreamUrl(url);
+          }).catch(() => setVideoStreamUrl(null));
+        }
       } else {
         setMatchVideo(null);
         setVideoStreamUrl(null);
@@ -480,6 +490,8 @@ export default function EventsPage() {
             subType: mapped.subType || null,
             isProgressive: endX != null && endY != null ? isProgressiveAction(x, y, endX, endY) : false,
             confidence: 1.0,
+            xg: row['xg'] ? parseFloat(row['xg']) || null : null,
+            bodyPart: (row['body_part'] as any) || null,
           });
         }
       }
@@ -751,19 +763,35 @@ export default function EventsPage() {
     if (filters.matchId) {
       const match = matches.find(m => m.id === filters.matchId);
       const label = match ? `vs ${match.opponent}` : filters.matchId;
-      if (!confirm(`Delete all ${events.length} events for match "${label}"?\n\nThis cannot be undone.`)) return;
+      if (!confirm(`Delete all ${events.length} events for match "${label}"?\n\nThis will also remove the associated player stats. This cannot be undone.`)) return;
       try {
-        const result = await unifiedEventsAPI.deleteByMatch(filters.matchId);
-        alert(`Deleted ${result.deleted} events.`);
+        const [evtResult, statResult] = await Promise.all([
+          unifiedEventsAPI.deleteByMatch(filters.matchId),
+          statsAPI.deleteByMatch(filters.matchId),
+        ]);
+        // Reset match score to 0-0
+        await matchesAPI.update(filters.matchId, { homeScore: 0, awayScore: 0 });
+        const updatedMatches = await matchesAPI.getAll();
+        setMatches(updatedMatches);
+        alert(`Deleted ${evtResult.deleted} events and ${statResult.deleted} stat records.`);
         fetchData();
       } catch (error) {
         alert('Failed to delete events: ' + (error as Error).message);
       }
     } else {
-      if (!confirm(`Delete ALL ${events.length} events across all matches?\n\nThis cannot be undone.`)) return;
+      if (!confirm(`Delete ALL ${events.length} events across all matches?\n\nThis will also remove all player stats. This cannot be undone.`)) return;
       try {
-        const result = await unifiedEventsAPI.deleteAll();
-        alert(`Deleted ${result.deleted} events.`);
+        const [evtResult, statResult] = await Promise.all([
+          unifiedEventsAPI.deleteAll(),
+          statsAPI.deleteAll(),
+        ]);
+        // Reset all match scores
+        for (const m of matches) {
+          await matchesAPI.update(m.id, { homeScore: 0, awayScore: 0 });
+        }
+        const updatedMatches = await matchesAPI.getAll();
+        setMatches(updatedMatches);
+        alert(`Deleted ${evtResult.deleted} events and ${statResult.deleted} stat records.`);
         fetchData();
       } catch (error) {
         alert('Failed to delete events: ' + (error as Error).message);
@@ -800,32 +828,82 @@ export default function EventsPage() {
     return colors[eventType] || 'bg-blaze-surface-light text-blaze-text-secondary';
   }
 
+  function formatFileSize(bytes: number): string {
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
   async function handleVideoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !filters.matchId) return;
 
+    const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+    const match = matches.find(m => m.id === filters.matchId);
+    const title = match ? `vs ${match.opponent}` : file.name;
+
     setVideoUploading(true);
-    setVideoUploadProgress({ phase: 'initializing', progress: 0, message: 'Starting upload...' });
+    setVideoUploadProgress({ phase: 'initializing', progress: 0, message: `Preparing upload (${formatFileSize(file.size)})...` });
 
     try {
-      const match = matches.find(m => m.id === filters.matchId);
-      const title = match ? `vs ${match.opponent}` : file.name;
-
-      const uploaded = await videosAPI.upload(
-        file,
+      // 1. Initialize upload session on backend
+      const { upload_id } = await videoUploadAPI.initUpload({
+        filename: file.name,
+        file_size: file.size,
+        match_id: filters.matchId,
         title,
-        filters.matchId,
-        user?.id || 'unknown',
-        (progress) => setVideoUploadProgress(progress),
-      );
+        quality: videoQuality,
+        total_chunks: totalChunks,
+      });
 
-      // Update videos list and set as current match video
+      // 2. Upload chunks
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, file.size);
+        const chunk = file.slice(start, end);
+
+        await videoUploadAPI.uploadChunk(upload_id, i, chunk);
+
+        const pct = Math.round(((i + 1) / totalChunks) * 100);
+        setVideoUploadProgress({
+          phase: 'uploading',
+          progress: pct * 0.7, // 0–70% for upload
+          message: `Uploading... ${pct}% (${formatFileSize(end)} / ${formatFileSize(file.size)})`,
+        });
+      }
+
+      // 3. Complete — server compresses + uploads to Firebase Storage
+      setVideoUploadProgress({ phase: 'compressing', progress: 75, message: 'Server compressing video...' });
+      const result = await videoUploadAPI.completeUpload(upload_id);
+
+      // Build a MatchVideo-like object from the response
+      const uploaded: MatchVideo = {
+        id: result.id,
+        matchId: result.matchId,
+        title: result.title,
+        filename: result.filename,
+        storagePath: result.storagePath,
+        duration: result.duration,
+        thumbnailPath: result.thumbnailPath,
+        uploadedBy: user?.id || 'unknown',
+        status: 'ready' as const,
+        youtubeUrl: null,
+        youtubeVideoId: null,
+        createdAt: new Date().toISOString(),
+      };
+
+      setVideoUploadProgress({ phase: 'complete', progress: 100, message: 'Upload complete!' });
+
+      // Update UI
       setVideos(prev => [uploaded, ...prev]);
       setMatchVideo(uploaded);
-
-      // Load stream URL
       const url = await videosAPI.getStreamUrl(uploaded.id);
       setVideoStreamUrl(url);
+
+      if (result.compression?.compression_ratio) {
+        alert(`Video uploaded and compressed by ${result.compression.compression_ratio}%`);
+      }
     } catch (error) {
       console.error('Video upload failed:', error);
       alert('Failed to upload video: ' + (error as Error).message);
@@ -836,11 +914,88 @@ export default function EventsPage() {
     }
   }
 
+  async function handleLinkYouTube() {
+    if (!youtubeUrlInput || !filters.matchId) return;
+    const videoId = extractYouTubeVideoId(youtubeUrlInput);
+    if (!videoId) {
+      alert('Invalid YouTube URL');
+      return;
+    }
+    try {
+      const match = matches.find(m => m.id === filters.matchId);
+      const title = match ? `vs ${match.opponent} (YouTube)` : 'YouTube Video';
+      const linked = await videosAPI.linkYouTube(
+        youtubeUrlInput, videoId, title, filters.matchId, user?.id || 'unknown',
+      );
+      setVideos(prev => [linked, ...prev]);
+      setMatchVideo(linked);
+      setVideoStreamUrl(null); // YouTube embed, no stream URL
+      setYoutubeUrlInput('');
+    } catch (error) {
+      console.error('Failed to link YouTube video:', error);
+      alert('Failed to link YouTube video');
+    }
+  }
+
+  /** Download YouTube video to backend so clips can be created. */
+  async function downloadYouTubeVideo(): Promise<boolean> {
+    if (!matchVideo?.youtubeUrl || !matchVideo.id) return false;
+    setYoutubeDownloading(true);
+    setVideoUploadProgress({ phase: 'processing', progress: 5, message: 'Downloading from YouTube...' });
+    try {
+      // 1. Backend downloads + compresses → stores permanently, returns stream URL
+      const result = await videoUploadAPI.downloadYouTube({
+        youtube_url: matchVideo.youtubeUrl,
+        video_doc_id: matchVideo.id,
+        quality: videoQuality,
+      });
+      console.log('[YT Download] Done: duration=', result.duration, 'size=', result.file_size, 'stream=', result.stream_url);
+
+      // 2. Update Firestore doc with backend stream URL and duration
+      setVideoUploadProgress({ phase: 'processing', progress: 90, message: 'Saving video info...' });
+      const { updateDoc: _updateDoc, doc: _doc } = await import('firebase/firestore');
+      const { getDb } = await import('@/lib/firebase');
+      await _updateDoc(_doc(getDb(), 'match_videos', matchVideo.id), {
+        backendStreamUrl: result.stream_url,
+        duration: result.duration,
+        status: 'ready',
+      });
+
+      // 3. Update local state
+      const updated = {
+        ...matchVideo,
+        backendStreamUrl: result.stream_url,
+        duration: result.duration,
+        status: 'ready' as const,
+      };
+      setVideoUploadProgress({ phase: 'complete', progress: 100, message: 'Download complete!' });
+      setMatchVideo(updated);
+      setVideos(prev => prev.map(v => v.id === updated.id ? updated : v));
+
+      // Set stream URL for the native video player
+      const streamUrl = await videosAPI.getStreamUrl(updated.id);
+      setVideoStreamUrl(streamUrl);
+
+      setTimeout(() => setVideoUploadProgress(null), 2000);
+      return true;
+    } catch (error: unknown) {
+      console.error('[YT Download] Failed:', error);
+      const msg = error instanceof Error ? error.message : String(error);
+      setVideoUploadProgress(null);
+      alert('Failed to download YouTube video: ' + msg);
+      return false;
+    } finally {
+      setYoutubeDownloading(false);
+    }
+  }
+
   function seekToEvent(event: Event) {
     setSelectedEvent(event);
-    // Seek video player to event timestamp
-    if (videoPlayerRef.current && videoStreamUrl) {
-      const time = event.mins * 60 + event.secs;
+    const time = event.mins * 60 + event.secs;
+    // Seek YouTube embed or native video player
+    if (matchVideo?.youtubeVideoId && youtubePlayerRef.current) {
+      youtubePlayerRef.current.seekTo(time);
+    } else if (videoPlayerRef.current && videoStreamUrl) {
       videoPlayerRef.current.currentTime = time;
     }
   }
@@ -964,9 +1119,15 @@ export default function EventsPage() {
     exitSelectionMode();
   }
 
-  // Send events to video editor
-  function sendToVideoEditor(eventsToSend: Event[]) {
+  // Send events to video editor (auto-download YouTube first if needed)
+  async function sendToVideoEditor(eventsToSend: Event[]) {
     if (eventsToSend.length === 0 || videos.length === 0) return;
+
+    // If current video is YouTube-only, download it first
+    if (matchVideo?.youtubeVideoId && !matchVideo.storagePath && !matchVideo.backendStreamUrl) {
+      const ok = await downloadYouTubeVideo();
+      if (!ok) return;
+    }
 
     // Store events in localStorage for the video editor to read
     const eventData = eventsToSend.map(e => ({
@@ -984,8 +1145,8 @@ export default function EventsPage() {
     const matchIds = Array.from(new Set(eventsToSend.map(e => e.matchId).filter(Boolean)));
     let targetVideo = videos[0];
     if (matchIds.length === 1) {
-      const matchVideo = videos.find(v => String(v.matchId) === matchIds[0]);
-      if (matchVideo) targetVideo = matchVideo;
+      const mv = videos.find(v => String(v.matchId) === matchIds[0]);
+      if (mv) targetVideo = mv;
     }
 
     // Navigate to video editor
@@ -993,13 +1154,19 @@ export default function EventsPage() {
   }
 
   // Open create clips modal — auto-select matchVideo if present
-  function openCreateClipsModal() {
+  // If video is YouTube-only, trigger download first
+  async function openCreateClipsModal() {
     const selected = getSelectedEventsArray();
     if (selected.length === 0) return;
 
     // Auto-select match video if available
     if (matchVideo) {
       setSelectedVideoId(matchVideo.id);
+      // If YouTube-only, download first so clips can be extracted
+      if (matchVideo.youtubeVideoId && !matchVideo.storagePath && !matchVideo.backendStreamUrl) {
+        const ok = await downloadYouTubeVideo();
+        if (!ok) return;
+      }
     } else {
       // Pre-select video if events have a common matchId
       const matchIds = Array.from(new Set(selected.map(e => e.matchId).filter(Boolean)));
@@ -1020,7 +1187,7 @@ export default function EventsPage() {
     setCreatingClips(true);
 
     try {
-      const clipIds: string[] = [];
+      const createdClips: { id: string; startTime: number; endTime: number }[] = [];
       for (const event of selected) {
         try {
           const startTime = Math.max(0, (event.mins * 60 + event.secs) - clipPadding.before);
@@ -1035,7 +1202,7 @@ export default function EventsPage() {
             playerName: event.player,
             eventType: event.eventType,
           });
-          clipIds.push(clip.id);
+          createdClips.push({ id: clip.id, startTime, endTime });
         } catch (error) {
           console.error(`Failed to create clip for event ${event.id}:`, error);
         }
@@ -1043,11 +1210,34 @@ export default function EventsPage() {
 
       setShowCreateClipsModal(false);
 
-      if (clipIds.length > 0) {
-        // Show clip action modal
-        setCreatedClipIds(clipIds);
+      if (createdClips.length > 0) {
+        // Show clip action modal immediately (clips show as "processing")
+        setCreatedClipIds(createdClips.map(c => c.id));
         setCreatedClipVideoId(selectedVideoId);
         setShowClipActionModal(true);
+
+        // Trigger FFmpeg extraction on the backend for each clip (fire and forget)
+        // Get the source video URL for the backend (fallback for non-YouTube videos)
+        const sourceUrl = await videosAPI.getStreamUrl(selectedVideoId).catch(() => null);
+        if (sourceUrl || selectedVideoId) {
+          for (const clip of createdClips) {
+            (async () => {
+              try {
+                const result = await videoUploadAPI.extractClipFirebase({
+                  video_doc_id: selectedVideoId,
+                  source_url: sourceUrl || undefined,
+                  start_time: clip.startTime,
+                  end_time: clip.endTime,
+                });
+                const blob = await videoUploadAPI.fetchTempFile(result.temp_id);
+                await clipsAPI.uploadProcessedClip(clip.id, selectedVideoId, blob);
+                videoUploadAPI.cleanupTempFile(result.temp_id).catch(() => {});
+              } catch (err) {
+                console.error(`Clip extraction failed for ${clip.id}:`, err);
+              }
+            })();
+          }
+        }
       } else {
         alert('Failed to create clips');
       }
@@ -1350,20 +1540,55 @@ export default function EventsPage() {
 
           {videoPanelOpen && (
             <div className="p-4">
-              {videoUploading && videoUploadProgress ? (
-                /* Upload in progress */
+              {(videoUploading || youtubeDownloading) && videoUploadProgress ? (
+                /* Upload or YouTube download in progress */
                 <div className="text-center py-6">
-                  <Loader2 className="w-8 h-8 mx-auto text-blaze-blue animate-spin mb-3" />
+                  <Loader2 className={`w-8 h-8 mx-auto animate-spin mb-3 ${youtubeDownloading ? 'text-red-500' : 'text-blaze-blue'}`} />
+                  {videoUploadProgress.phase === 'uploading' && !youtubeDownloading && (
+                    <p className="text-xs text-blaze-text-muted mb-1">Step 1 of 2: Uploading to server</p>
+                  )}
+                  {videoUploadProgress.phase === 'compressing' && !youtubeDownloading && (
+                    <p className="text-xs text-blaze-text-muted mb-1">Step 2 of 2: Compressing &amp; saving</p>
+                  )}
                   <p className="text-sm text-blaze-text-secondary mb-2">{videoUploadProgress.message}</p>
                   <div className="w-full max-w-xs mx-auto bg-blaze-surface-light rounded-full h-2">
                     <div
-                      className="bg-blaze-blue h-2 rounded-full transition-all duration-300"
+                      className={`h-2 rounded-full transition-all duration-300 ${youtubeDownloading ? 'bg-red-500' : 'bg-blaze-blue'}`}
                       style={{ width: `${videoUploadProgress.progress}%` }}
                     />
                   </div>
+                  {youtubeDownloading && (
+                    <p className="text-xs text-blaze-text-muted mt-2">This may take a few minutes for long videos.</p>
+                  )}
+                </div>
+              ) : youtubeDownloading ? (
+                /* YouTube download starting (no progress yet) */
+                <div className="text-center py-6">
+                  <Loader2 className="w-8 h-8 mx-auto text-red-500 animate-spin mb-3" />
+                  <p className="text-sm text-blaze-text-secondary mb-1">Starting YouTube download...</p>
+                  <p className="text-xs text-blaze-text-muted">This may take a few minutes for long videos.</p>
+                </div>
+              ) : matchVideo?.youtubeVideoId && !matchVideo.storagePath && !matchVideo.backendStreamUrl ? (
+                /* YouTube embed player */
+                <div>
+                  <YouTubePlayer
+                    ref={youtubePlayerRef}
+                    videoId={matchVideo.youtubeVideoId}
+                    className="w-full rounded-lg overflow-hidden"
+                  />
+                  <div className="flex items-center justify-between mt-2">
+                    <p className="text-xs text-blaze-text-muted">Click an event to seek to its timestamp</p>
+                    <button
+                      onClick={downloadYouTubeVideo}
+                      className="text-xs px-2 py-1 bg-red-100 text-red-700 hover:bg-red-200 rounded flex items-center gap-1"
+                    >
+                      <Loader2 className="w-3 h-3" />
+                      Download for clips
+                    </button>
+                  </div>
                 </div>
               ) : matchVideo && videoStreamUrl ? (
-                /* Video player */
+                /* Native video player */
                 <div>
                   <video
                     ref={videoPlayerRef}
@@ -1375,23 +1600,66 @@ export default function EventsPage() {
                   <p className="text-xs text-blaze-text-muted mt-2">Click an event to seek to its timestamp</p>
                 </div>
               ) : (
-                /* Upload dropzone */
-                <div
-                  className="border-2 border-dashed border-blaze-border rounded-lg p-6 text-center hover:border-blaze-blue/50 transition-colors cursor-pointer"
-                  onClick={() => videoFileInputRef.current?.click()}
-                >
-                  <input
-                    ref={videoFileInputRef}
-                    type="file"
-                    accept="video/*"
-                    onChange={handleVideoUpload}
-                    className="hidden"
-                  />
-                  <Upload className="w-8 h-8 mx-auto text-blaze-text-muted mb-2" />
-                  <p className="text-sm font-medium text-blaze-text">Upload match video</p>
-                  <p className="text-xs text-blaze-text-muted mt-1">
-                    Drop a video file or click to browse. Will be linked to the selected match.
-                  </p>
+                /* Upload dropzone + YouTube URL input */
+                <div>
+                  <div
+                    className="border-2 border-dashed border-blaze-border rounded-lg p-6 text-center hover:border-blaze-blue/50 transition-colors cursor-pointer"
+                    onClick={() => videoFileInputRef.current?.click()}
+                  >
+                    <input
+                      ref={videoFileInputRef}
+                      type="file"
+                      accept="video/*"
+                      onChange={handleVideoUpload}
+                      className="hidden"
+                    />
+                    <Upload className="w-8 h-8 mx-auto text-blaze-text-muted mb-2" />
+                    <p className="text-sm font-medium text-blaze-text">Upload match video</p>
+                    <p className="text-xs text-blaze-text-muted mt-1">
+                      Video will be compressed on server before saving.
+                    </p>
+                  </div>
+                  {/* Separator */}
+                  <div className="flex items-center gap-3 my-3">
+                    <div className="flex-1 border-t border-blaze-border" />
+                    <span className="text-xs text-blaze-text-muted">or</span>
+                    <div className="flex-1 border-t border-blaze-border" />
+                  </div>
+                  {/* YouTube URL input */}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={youtubeUrlInput}
+                      onChange={(e) => setYoutubeUrlInput(e.target.value)}
+                      placeholder="Paste YouTube URL..."
+                      className="flex-1 border border-blaze-border rounded-lg px-3 py-2 text-sm"
+                      onKeyDown={(e) => { if (e.key === 'Enter') handleLinkYouTube(); }}
+                    />
+                    <button
+                      onClick={handleLinkYouTube}
+                      disabled={!youtubeUrlInput || !isYouTubeUrl(youtubeUrlInput)}
+                      className="px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
+                    >
+                      <LinkIcon className="w-4 h-4" />
+                      Link
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-center gap-2 mt-2">
+                    <span className="text-xs text-blaze-text-muted">Quality:</span>
+                    {(['high', 'medium', 'low'] as const).map(q => (
+                      <button
+                        key={q}
+                        onClick={() => setVideoQuality(q)}
+                        className={`text-xs px-2 py-0.5 rounded ${
+                          videoQuality === q
+                            ? 'bg-blaze-blue text-white'
+                            : 'bg-blaze-surface-light text-blaze-text-muted hover:bg-blaze-surface-lighter'
+                        }`}
+                      >
+                        {q === 'high' ? 'High (1080p)' : q === 'medium' ? 'Medium (720p)' : 'Low (480p)'}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

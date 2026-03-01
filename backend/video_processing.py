@@ -219,6 +219,53 @@ async def combine_clips(
             concat_file.unlink()
 
 
+async def compress_video(
+    input_path: str,
+    output_path: str,
+    quality: str = 'medium',
+) -> dict:
+    """
+    Compress video using FFmpeg with CRF-based quality presets.
+
+    Args:
+        input_path: Path to source video
+        output_path: Path for compressed output
+        quality: 'high' (1080p), 'medium' (720p), or 'low' (480p)
+
+    Returns:
+        Dict with original_size, compressed_size, compression_ratio
+    """
+    presets = {
+        'high':   {'crf': '23', 'preset': 'medium', 'scale': 1080},
+        'medium': {'crf': '28', 'preset': 'fast',   'scale': 720},
+        'low':    {'crf': '33', 'preset': 'veryfast', 'scale': 480},
+    }
+    p = presets.get(quality, presets['medium'])
+
+    args = [
+        '-i', input_path,
+        '-c:v', 'libx264',
+        '-crf', p['crf'],
+        '-preset', p['preset'],
+        '-vf', f"scale='min({p['scale']},iw)':-2",
+        '-c:a', 'aac', '-b:a', '128k',
+        '-movflags', '+faststart',
+        output_path
+    ]
+
+    success, error = await run_ffmpeg(args)
+    if not success:
+        raise RuntimeError(f"Video compression failed: {error}")
+
+    original_size = os.path.getsize(input_path)
+    compressed_size = os.path.getsize(output_path)
+    return {
+        'original_size': original_size,
+        'compressed_size': compressed_size,
+        'compression_ratio': round((1 - compressed_size / original_size) * 100),
+    }
+
+
 async def process_uploaded_video(video_id: int, source_path: str) -> Tuple[str, Optional[str], Optional[float]]:
     """
     Process an uploaded video: move to storage, generate thumbnail, get duration.

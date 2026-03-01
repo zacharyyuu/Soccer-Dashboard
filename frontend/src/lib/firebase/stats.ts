@@ -1,5 +1,5 @@
 import {
-  collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc,
+  collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc, writeBatch,
   query, where, orderBy,
 } from 'firebase/firestore';
 import { getDb } from '../firebase';
@@ -82,6 +82,33 @@ export const statsService = {
     await deleteDoc(doc(getDb(), COLLECTION, id));
   },
 
+  /** Delete all player stats for a given match. */
+  async deleteByMatch(matchId: string): Promise<{ deleted: number }> {
+    const q = query(collection(getDb(), COLLECTION), where('matchId', '==', matchId));
+    const snap = await getDocs(q);
+    let deleted = 0;
+    for (let i = 0; i < snap.docs.length; i += 20) {
+      const batch = writeBatch(getDb());
+      snap.docs.slice(i, i + 20).forEach(d => batch.delete(d.ref));
+      await batch.commit();
+      deleted += Math.min(20, snap.docs.length - i);
+    }
+    return { deleted };
+  },
+
+  /** Delete all player stats across all matches. */
+  async deleteAll(): Promise<{ deleted: number }> {
+    const snap = await getDocs(collection(getDb(), COLLECTION));
+    let deleted = 0;
+    for (let i = 0; i < snap.docs.length; i += 20) {
+      const batch = writeBatch(getDb());
+      snap.docs.slice(i, i + 20).forEach(d => batch.delete(d.ref));
+      await batch.commit();
+      deleted += Math.min(20, snap.docs.length - i);
+    }
+    return { deleted };
+  },
+
   /** Get aggregated season stats for all players (for team-stats page) */
   async getTeamSeasonStats(): Promise<TeamPlayerStats[]> {
     const [allStats, allPlayers] = await Promise.all([
@@ -95,11 +122,13 @@ export const statsService = {
       playerMap.set(d.id, { name: p.name, position: p.position, number: p.number });
     });
 
-    // Aggregate per player
+    // Aggregate per player — only full-match records (half === null) to avoid
+    // double-counting per-half breakdowns
     const agg = new Map<string, { matches: Set<string>; goals: number; assists: number; minutes: number }>();
 
     allStats.docs.forEach(d => {
       const s = d.data();
+      if (s.half !== null && s.half !== undefined) return; // skip per-half records
       const pid = s.playerId as string;
       if (!agg.has(pid)) {
         agg.set(pid, { matches: new Set(), goals: 0, assists: 0, minutes: 0 });

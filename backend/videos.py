@@ -1,15 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, Request
-from fastapi.responses import FileResponse, StreamingResponse, Response
+from fastapi.responses import FileResponse, StreamingResponse, Response, JSONResponse
 from sqlalchemy.orm import Session
 from typing import Optional, List
 import secrets
+import json
 import os
 import aiofiles
 from pathlib import Path
 import mimetypes
+import logging
+
+logger = logging.getLogger(__name__)
 
 from database import get_db, SessionLocal
-from auth import require_auth, require_role
+from auth import require_auth, require_role, verify_firebase_token
 import models
 import schemas
 import video_processing
@@ -305,6 +309,458 @@ async def cancel_chunked_upload(
         shutil.rmtree(upload_dir)
 
     return {"message": "Upload cancelled"}
+
+
+# ============== FIREBASE VIDEO UPLOAD (compress → Firebase Storage) ==============
+
+def _verify_firebase_request(request: Request) -> str:
+    """Extract and verify auth token from request (Firebase or legacy). Returns user identifier."""
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.startswith("Bearer "):
+        logger.warning("_verify_firebase_request: no Bearer token in header")
+        raise HTTPException(status_code=401, detail="Missing auth token")
+    token = auth_header[7:]
+    logger.info("_verify_firebase_request: token length=%d, starts=%s", len(token), token[:20])
+
+    # Try Firebase ID token first
+    claims = verify_firebase_token(token)
+    if claims:
+        uid = claims.get("uid", claims.get("user_id", "unknown"))
+        logger.info("_verify_firebase_request: Firebase token verified, uid=%s", uid)
+        return uid
+
+    # Fall back to legacy token
+    from auth import active_tokens
+    logger.info("_verify_firebase_request: Firebase verify failed, trying legacy. active_tokens=%d", len(active_tokens))
+    user_id = active_tokens.get(token)
+    if user_id:
+        logger.info("_verify_firebase_request: legacy token matched user_id=%s", user_id)
+        return str(user_id)
+
+    logger.warning("_verify_firebase_request: all verification failed")
+    raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+
+@router.post("/videos/firebase/upload/init")
+async def firebase_init_upload(request: Request):
+    """Initialize a chunked upload for Firebase-backed video storage."""
+    user_uid = _verify_firebase_request(request)
+
+    body = await request.json()
+    filename = body.get("filename", "video.mp4")
+    file_size = body.get("file_size", 0)
+    match_id = body.get("match_id", "")
+    title = body.get("title", filename)
+    quality = body.get("quality", "medium")
+    total_chunks = body.get("total_chunks", 1)
+
+    upload_id = secrets.token_hex(16)
+    upload_dir = CHUNKS_DIR / upload_id
+    upload_dir.mkdir(exist_ok=True)
+
+    metadata = {
+        "upload_id": upload_id,
+        "filename": filename,
+        "file_size": file_size,
+        "total_chunks": total_chunks,
+        "title": title,
+        "match_id": match_id,
+        "quality": quality,
+        "user_uid": user_uid,
+        "chunks_received": 0,
+    }
+
+    with open(upload_dir / "metadata.json", "w") as f:
+        json.dump(metadata, f)
+
+    return {"upload_id": upload_id, "message": "Upload initialized"}
+
+
+@router.post("/videos/firebase/upload/chunk")
+async def firebase_upload_chunk(
+    request: Request,
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    chunk: UploadFile = File(...),
+):
+    """Upload a single chunk (no auth check on individual chunks for speed)."""
+    upload_dir = CHUNKS_DIR / upload_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="Upload session not found")
+
+    chunk_path = upload_dir / f"chunk_{chunk_index:05d}"
+    try:
+        async with aiofiles.open(chunk_path, "wb") as f:
+            content = await chunk.read()
+            await f.write(content)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save chunk: {str(e)}")
+
+    # Update metadata
+    metadata_path = upload_dir / "metadata.json"
+    with open(metadata_path, "r") as f:
+        metadata = json.load(f)
+    metadata["chunks_received"] = len(list(upload_dir.glob("chunk_*")))
+    with open(metadata_path, "w") as f:
+        json.dump(metadata, f)
+
+    return {
+        "message": f"Chunk {chunk_index + 1}/{metadata['total_chunks']} received",
+        "chunks_received": metadata["chunks_received"],
+        "total_chunks": metadata["total_chunks"],
+    }
+
+
+@router.post("/videos/firebase/upload/complete")
+async def firebase_complete_upload(request: Request):
+    """Assemble chunks, compress with FFmpeg, upload to Firebase Storage, create Firestore doc."""
+    user_uid = _verify_firebase_request(request)
+
+    body = await request.json()
+    upload_id = body.get("upload_id", "")
+
+    upload_dir = CHUNKS_DIR / upload_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="Upload session not found")
+
+    # Read metadata
+    with open(upload_dir / "metadata.json", "r") as f:
+        metadata = json.load(f)
+
+    # Verify all chunks
+    chunk_files = sorted(upload_dir.glob("chunk_*"))
+    if len(chunk_files) != metadata["total_chunks"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing chunks: received {len(chunk_files)}/{metadata['total_chunks']}",
+        )
+
+    # Assemble chunks
+    assembled_path = TEMP_UPLOAD_DIR / f"{upload_id}_assembled{Path(metadata['filename']).suffix}"
+    try:
+        with open(assembled_path, "wb") as outfile:
+            for chunk_file in chunk_files:
+                with open(chunk_file, "rb") as infile:
+                    outfile.write(infile.read())
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to assemble file: {str(e)}")
+
+    # Clean up chunks dir
+    import shutil
+    shutil.rmtree(upload_dir)
+
+    match_id = metadata.get("match_id", "")
+    quality = metadata.get("quality", "medium")
+    title = metadata.get("title", metadata["filename"])
+
+    # Compress
+    compressed_path = TEMP_UPLOAD_DIR / f"{upload_id}_compressed.mp4"
+    compression_info = {}
+    try:
+        compression_info = await video_processing.compress_video(
+            str(assembled_path), str(compressed_path), quality
+        )
+    except Exception as e:
+        # Compression failed — fall back to original file
+        compressed_path = assembled_path
+        compression_info = {"error": str(e), "compression_ratio": 0}
+
+    # Get duration
+    duration = await video_processing.get_video_duration(str(compressed_path))
+
+    # Generate thumbnail
+    thumbnail_local = TEMP_UPLOAD_DIR / f"{upload_id}_thumb.jpg"
+    thumb_timestamp = min(1.0, (duration or 10) / 10)
+    thumb_ok = await video_processing.generate_thumbnail(
+        str(compressed_path), str(thumbnail_local), thumb_timestamp
+    )
+
+    # Upload to Firebase Storage
+    import firebase_storage as fb_storage
+
+    storage_video_path = f"videos/{match_id or 'unlinked'}/{upload_id}/{metadata['filename'].rsplit('.', 1)[0]}.mp4"
+    fb_storage.upload_to_storage(str(compressed_path), storage_video_path, "video/mp4")
+
+    storage_thumb_path = None
+    if thumb_ok and thumbnail_local.exists():
+        storage_thumb_path = f"videos/{match_id or 'unlinked'}/{upload_id}/thumbnail.jpg"
+        fb_storage.upload_to_storage(str(thumbnail_local), storage_thumb_path, "image/jpeg")
+
+    # Create Firestore document
+    video_doc = fb_storage.create_video_document(
+        match_id=match_id,
+        title=title,
+        filename=metadata["filename"],
+        storage_path=storage_video_path,
+        duration=duration,
+        thumbnail_path=storage_thumb_path,
+        uploaded_by=user_uid,
+    )
+
+    # Clean up temp files
+    for p in [assembled_path, compressed_path, thumbnail_local]:
+        try:
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+
+    return JSONResponse(content={
+        **video_doc,
+        "compression": compression_info,
+    })
+
+
+@router.delete("/videos/firebase/upload/{upload_id}")
+async def firebase_cancel_upload(upload_id: str, request: Request):
+    """Cancel a Firebase-backed chunked upload."""
+    import shutil
+    upload_dir = CHUNKS_DIR / upload_id
+    if upload_dir.exists():
+        shutil.rmtree(upload_dir)
+    # Also clean up any assembled/compressed temp files
+    for suffix in ["_assembled.*", "_compressed.mp4", "_thumb.jpg"]:
+        for p in TEMP_UPLOAD_DIR.glob(f"{upload_id}{suffix}"):
+            p.unlink(missing_ok=True)
+    return {"message": "Upload cancelled"}
+
+
+# ============== YOUTUBE DOWNLOAD + COMPRESS (no Firebase credentials needed) ==============
+
+# Persistent directory for downloaded+compressed YouTube videos
+PROCESSED_VIDEOS_DIR = Path(__file__).parent / "processed_videos"
+PROCESSED_VIDEOS_DIR.mkdir(exist_ok=True)
+
+# Track temp files (for clip extraction results)
+_temp_downloads: dict[str, Path] = {}
+
+@router.post("/videos/firebase/youtube-download")
+async def firebase_youtube_download(request: Request):
+    """Download a YouTube video via yt-dlp, compress, and store permanently on backend.
+
+    Returns a stream URL so the frontend doesn't need to upload to Firebase Storage.
+    """
+    user_uid = _verify_firebase_request(request)
+
+    body = await request.json()
+    youtube_url = body.get("youtube_url", "")
+    quality = body.get("quality", "medium")
+    video_doc_id = body.get("video_doc_id", "")
+
+    if not youtube_url:
+        raise HTTPException(status_code=400, detail="youtube_url is required")
+    if not video_doc_id:
+        raise HTTPException(status_code=400, detail="video_doc_id is required")
+
+    try:
+        import yt_dlp  # noqa: F401
+    except ImportError:
+        raise HTTPException(
+            status_code=500,
+            detail="yt-dlp is not installed on the server. Run: pip install yt-dlp",
+        )
+
+    import youtube_download
+
+    download_dir = TEMP_UPLOAD_DIR / f"yt_{secrets.token_hex(8)}"
+    try:
+        # 1. Download via yt-dlp
+        logger.info("Downloading YouTube video: %s (quality=%s)", youtube_url, quality)
+        downloaded_path, raw_duration = await youtube_download.download_youtube_video(
+            youtube_url, download_dir, quality
+        )
+
+        # 2. Compress to permanent location
+        final_path = PROCESSED_VIDEOS_DIR / f"{video_doc_id}.mp4"
+        compression_info: dict = {}
+        try:
+            compression_info = await video_processing.compress_video(
+                downloaded_path, str(final_path), quality
+            )
+        except Exception as e:
+            # Compression failed — move raw file instead
+            import shutil
+            shutil.move(downloaded_path, str(final_path))
+            compression_info = {"error": str(e), "compression_ratio": 0}
+
+        # 3. Duration
+        duration = raw_duration or await video_processing.get_video_duration(str(final_path))
+
+        # Clean up the download dir
+        import shutil
+        if download_dir.exists():
+            shutil.rmtree(download_dir, ignore_errors=True)
+
+        file_size = final_path.stat().st_size
+        logger.info("YouTube video processed: %s (size=%d, duration=%s)", final_path, file_size, duration)
+
+        return JSONResponse(content={
+            "video_doc_id": video_doc_id,
+            "duration": duration,
+            "compression": compression_info,
+            "file_size": file_size,
+            "stream_url": f"/api/videos/firebase/stream/{video_doc_id}",
+        })
+
+    except Exception as e:
+        # Clean up on error
+        import shutil
+        if download_dir.exists():
+            shutil.rmtree(download_dir, ignore_errors=True)
+        final_path = PROCESSED_VIDEOS_DIR / f"{video_doc_id}.mp4"
+        if final_path.exists():
+            final_path.unlink(missing_ok=True)
+        logger.error("YouTube download failed: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/videos/firebase/stream/{video_doc_id}")
+async def stream_processed_video(video_doc_id: str, request: Request):
+    """Stream a processed YouTube video stored on the backend."""
+    # No auth check — stream URLs are meant to be usable directly (e.g. in <video src>)
+    file_path = PROCESSED_VIDEOS_DIR / f"{video_doc_id}.mp4"
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Video file not found")
+
+    file_size = file_path.stat().st_size
+    range_header = request.headers.get("range")
+
+    if not range_header:
+        return FileResponse(
+            str(file_path),
+            media_type="video/mp4",
+            filename="video.mp4",
+            headers={"Accept-Ranges": "bytes", "Content-Length": str(file_size)},
+        )
+
+    # Handle range request for seeking
+    start, end = get_range_header(range_header, file_size)
+    content_length = end - start + 1
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Content-Type": "video/mp4",
+    }
+
+    return StreamingResponse(
+        stream_file_range(str(file_path), start, end),
+        status_code=206,
+        headers=headers,
+        media_type="video/mp4",
+    )
+
+
+@router.get("/videos/firebase/temp-download/{temp_id}")
+async def download_temp_file(temp_id: str, request: Request):
+    """Serve a temp file (e.g. extracted clip) for frontend upload to Firebase Storage."""
+    _verify_firebase_request(request)
+
+    file_path = _temp_downloads.get(temp_id)
+    if not file_path or not file_path.exists():
+        raise HTTPException(status_code=404, detail="Temp file not found or expired")
+
+    return FileResponse(
+        str(file_path),
+        media_type="video/mp4",
+        filename="clip.mp4",
+    )
+
+
+@router.delete("/videos/firebase/temp-download/{temp_id}")
+async def cleanup_temp_file(temp_id: str, request: Request):
+    """Clean up a temp file after the frontend finishes uploading."""
+    _verify_firebase_request(request)
+
+    file_path = _temp_downloads.pop(temp_id, None)
+    if file_path and file_path.exists():
+        try:
+            file_path.unlink()
+        except Exception:
+            pass
+    return {"message": "Cleaned up"}
+
+
+# ============== CLIP EXTRACTION (no Firebase credentials needed) ==============
+
+@router.post("/videos/firebase/extract-clip")
+async def firebase_extract_clip(request: Request):
+    """Extract a clip from a video via FFmpeg.
+
+    Expects JSON body:
+      - video_doc_id: Firestore video doc ID (checks local processed_videos first)
+      - source_url: Fallback download URL (Firebase Storage) if no local file
+      - start_time: float seconds
+      - end_time: float seconds
+    """
+    user_uid = _verify_firebase_request(request)
+
+    body = await request.json()
+    video_doc_id = body.get("video_doc_id", "")
+    source_url = body.get("source_url", "")
+    start_time = body.get("start_time", 0)
+    end_time = body.get("end_time", 0)
+
+    if end_time <= start_time:
+        raise HTTPException(status_code=400, detail="end_time must be greater than start_time")
+
+    # Try local processed file first (YouTube-downloaded videos)
+    local_source = PROCESSED_VIDEOS_DIR / f"{video_doc_id}.mp4"
+    source_local: Path | None = None
+    clip_local: Path | None = None
+
+    try:
+        if local_source.exists():
+            # Use local file directly — no download needed
+            logger.info("Using local processed video: %s", local_source)
+            source_path = str(local_source)
+        elif source_url:
+            # Download from Firebase Storage URL
+            import httpx
+            source_local = TEMP_UPLOAD_DIR / f"clip_src_{secrets.token_hex(8)}.mp4"
+            logger.info("Downloading source video from URL for clip extraction...")
+            async with httpx.AsyncClient(timeout=120) as client:
+                resp = await client.get(source_url)
+                resp.raise_for_status()
+                source_local.write_bytes(resp.content)
+            source_path = str(source_local)
+        else:
+            raise HTTPException(status_code=400, detail="video_doc_id or source_url required")
+
+        # Extract clip via FFmpeg
+        clip_local = TEMP_UPLOAD_DIR / f"clip_{secrets.token_hex(8)}.mp4"
+        success = await video_processing.extract_clip(
+            source_path, str(clip_local), start_time, end_time
+        )
+        if not success:
+            raise RuntimeError("FFmpeg clip extraction failed")
+
+        # Store temp file reference for download
+        temp_id = secrets.token_hex(16)
+        _temp_downloads[temp_id] = clip_local
+
+        # Clean up downloaded source (not local processed video)
+        if source_local is not None:
+            source_local.unlink(missing_ok=True)
+            source_local = None
+
+        return JSONResponse(content={
+            "temp_id": temp_id,
+            "file_size": clip_local.stat().st_size,
+        })
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Clip extraction failed: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if source_local is not None:
+            try:
+                source_local.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 @router.get("/videos", response_model=List[schemas.MatchVideo])
