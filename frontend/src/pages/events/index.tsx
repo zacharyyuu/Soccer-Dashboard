@@ -104,6 +104,7 @@ export default function EventsPage() {
   const taggerFileInputRef = useRef<HTMLInputElement>(null);
   const [taggerImporting, setTaggerImporting] = useState(false);
   const [generatingStats, setGeneratingStats] = useState(false);
+  const [lastMinutesData, setLastMinutesData] = useState<Map<string, number> | null>(null);
   const [showNewMatch, setShowNewMatch] = useState(false);
   const [newMatch, setNewMatch] = useState({ opponent: '', team: '', date: new Date().toISOString().split('T')[0], venue: '', matchId: '' });
   const eventTypeDropdownRef = useRef<HTMLDivElement>(null);
@@ -500,6 +501,9 @@ export default function EventsPage() {
 
       const result = await unifiedEventsAPI.createBulk(events);
       fetchData();
+
+      // Persist minutes data so the standalone "Generate Stats" button can use it
+      if (minutesData.size > 0) setLastMinutesData(minutesData);
 
       // Auto-update match scores from Goal events after import
       if (matchId && result.created > 0) {
@@ -1172,7 +1176,7 @@ export default function EventsPage() {
           </button>
           {filters.matchId && events.length > 0 && (
             <button
-              onClick={() => generateStatsFromEvents(filters.matchId)}
+              onClick={() => generateStatsFromEvents(filters.matchId, lastMinutesData || undefined)}
               disabled={generatingStats}
               className="flex items-center px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:bg-gray-400"
               title="Aggregate events into player stats for Team Stats and Personal Stats pages"
@@ -1521,6 +1525,9 @@ export default function EventsPage() {
                         <span className={`px-2 py-1 rounded text-xs font-medium ${getEventColor(event.eventType)}`}>
                           {event.eventType}
                         </span>
+                        {event.outcome && (
+                          <span className="text-xs text-blaze-text-muted ml-2">{event.outcome}</span>
+                        )}
                       </button>
                       {!selectionMode && (
                         <>
