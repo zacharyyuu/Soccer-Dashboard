@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import Layout from '@/components/Layout';
-import { videosAPI, matchesAPI, MatchVideo, Match, UploadProgress } from '@/lib/api';
+import { videosAPI, videoUploadAPI, matchesAPI, MatchVideo, Match } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/contexts/PermissionsContext';
 import Link from 'next/link';
@@ -29,6 +29,7 @@ export default function VideosPage() {
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadMatchId, setUploadMatchId] = useState<string>('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [videoQuality, setVideoQuality] = useState<string>('medium');
   const [filterMatchId, setFilterMatchId] = useState<string>('');
   const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -80,30 +81,58 @@ export default function VideosPage() {
     e.preventDefault();
     if (!selectedFile || !uploadTitle) return;
 
+    const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB chunks
+    const totalChunks = Math.ceil(selectedFile.size / CHUNK_SIZE);
+
+    setUploading(true);
+    setUploadProgress({ phase: 'initializing', progress: 0, message: `Preparing upload (${formatFileSize(selectedFile.size)})...` });
+
     try {
-      setUploading(true);
-      setUploadProgress(null);
+      // 1. Initialize chunked upload session on backend
+      const { upload_id } = await videoUploadAPI.initUpload({
+        filename: selectedFile.name,
+        file_size: selectedFile.size,
+        match_id: uploadMatchId || '',
+        title: uploadTitle,
+        quality: videoQuality,
+        total_chunks: totalChunks,
+      });
 
-      // Use Firebase Storage upload with progress tracking
-      await videosAPI.upload(
-        selectedFile,
-        uploadTitle,
-        uploadMatchId || undefined,
-        user?.id || '',
-        (progress: UploadProgress) => setUploadProgress({
-          progress: progress.progress,
-          message: progress.message,
-          phase: progress.phase,
-        })
-      );
+      // 2. Upload chunks with progress tracking
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, selectedFile.size);
+        const chunk = selectedFile.slice(start, end);
 
+        await videoUploadAPI.uploadChunk(upload_id, i, chunk);
+
+        const pct = Math.round(((i + 1) / totalChunks) * 100);
+        setUploadProgress({
+          phase: 'uploading',
+          progress: Math.round(pct * 0.7), // 0-70% for upload
+          message: `Uploading... ${pct}% (${formatFileSize(end)} / ${formatFileSize(selectedFile.size)})`,
+        });
+      }
+
+      // 3. Server assembles, compresses with FFmpeg, and uploads to Firebase Storage
+      setUploadProgress({ phase: 'compressing', progress: 75, message: 'Server compressing video...' });
+      const result = await videoUploadAPI.completeUpload(upload_id);
+
+      setUploadProgress({ phase: 'complete', progress: 100, message: 'Upload complete!' });
+
+      // Reset modal
       setShowUploadModal(false);
       setUploadTitle('');
       setUploadMatchId('');
       setSelectedFile(null);
+      setVideoQuality('medium');
       setUploadProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       await fetchData();
+
+      if (result.compression?.compression_ratio) {
+        alert(`Video uploaded and compressed by ${result.compression.compression_ratio}%`);
+      }
     } catch (error) {
       console.error('Error uploading video:', error);
       setUploadProgress({
@@ -290,7 +319,21 @@ export default function VideosPage() {
                       {selectedFile.name} ({formatFileSize(selectedFile.size)})
                     </p>
                   )}
-                  <p className="text-xs text-blaze-text-muted mt-1">Supported: MP4, MOV, AVI, WebM</p>
+                  <p className="text-xs text-blaze-text-muted mt-1">Supported: MP4, MOV, AVI, WebM (up to 10GB)</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-blaze-text-secondary mb-1">Compression Quality</label>
+                  <select
+                    value={videoQuality}
+                    onChange={(e) => setVideoQuality(e.target.value)}
+                    className="w-full border border-blaze-border rounded-lg px-3 py-2"
+                    disabled={uploading}
+                  >
+                    <option value="high">High (1080p) - Larger file</option>
+                    <option value="medium">Medium (720p) - Recommended</option>
+                    <option value="low">Low (480p) - Smallest file</option>
+                  </select>
+                  <p className="text-xs text-blaze-text-muted mt-1">Video is compressed on the server before storing</p>
                 </div>
 
                 {/* Upload Progress */}

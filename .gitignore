@@ -42,6 +42,8 @@ build/
 
 # Large media and data files
 backend/media/
+backend/temp_uploads/
+backend/processed_videos/
 data/statsbomb/
 data/*.csv
 

@@ -83,8 +83,11 @@ def create_video_document(
     duration: Optional[float],
     thumbnail_path: Optional[str],
     uploaded_by: str,
+    youtube_url: Optional[str] = None,
+    youtube_video_id: Optional[str] = None,
+    backend_stream_url: Optional[str] = None,
 ) -> dict:
-    """Create a Firestore document in the ``videos`` collection.
+    """Create a Firestore document in the ``match_videos`` collection.
 
     Field names use camelCase to match the frontend convention.
     Returns the document data including the generated ``id``.
@@ -101,10 +104,13 @@ def create_video_document(
         "thumbnailPath": thumbnail_path,
         "uploadedBy": uploaded_by,
         "status": "ready",
+        "youtubeUrl": youtube_url,
+        "youtubeVideoId": youtube_video_id,
+        "backendStreamUrl": backend_stream_url,
         "createdAt": now,
     }
 
-    doc_ref = db.collection("videos").document()
+    doc_ref = db.collection("match_videos").document()
     doc_ref.set(doc_data)
 
     result = {"id": doc_ref.id, **doc_data}
