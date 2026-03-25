@@ -325,7 +325,7 @@ export default function HomePage() {
             Add Team
           </button>
         </div>
-        <p className="text-blaze-text-secondary">Welcome back, {user?.name}</p>
+        <p className="text-blaze-text-secondary">Welcome back, {user?.name}!</p>
       </div>
 
       {/* Main Grid: 3 columns */}
@@ -1096,7 +1096,7 @@ function PlayerDashboard({ user, players, allStats, matches, leagueTables }: {
       {/* Header */}
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-blaze-text">{user?.name ? `${user.name}'s Dashboard` : 'My Dashboard'}</h1>
-        <p className="text-blaze-text-secondary">Welcome back, {user?.name}</p>
+        <p className="text-blaze-text-secondary">Welcome back, {user?.name}!</p>
       </div>
 
       {/* Quick Training Log - Prominent placement for easy access */}
